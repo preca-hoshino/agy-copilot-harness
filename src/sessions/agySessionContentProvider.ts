@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import type { AcpConfigOption, AcpSessionLoadResult } from '../acp/acpTypes.js';
+import type { DaemonActiveTurnSnapshot } from '../acp/daemonProtocol.js';
 import type { AcpBackendInterface, AgyContextWindowUsage } from '../shared/contracts.js';
 import { ANTIGRAVITY_SCHEME } from '../shared/contracts.js';
+import { ActiveAgyTurn } from './activeAgyTurn.js';
 import type { ActiveAgySession } from './agyChatParticipant.js';
 import type { AgySessionController } from './agySessionController.js';
 import { extractSessionIdFromUri } from './agySessionController.js';
@@ -12,7 +14,7 @@ import {
   loadSubagentTranscriptHistory,
   parseSubagentIdFromResource,
 } from './subagentTranscript.js';
-import { TurnConverter } from './turnConverter.js';
+import { LiveStreamAdapter, TurnConverter } from './turnConverter.js';
 
 const REPLAY_QUIET_MS = 250;
 const REPLAY_MAX_DRAIN_MS = 10_000;
@@ -22,6 +24,8 @@ export class AgySessionContentProvider implements vscode.ChatSessionContentProvi
   private readonly controller: AgySessionController;
   private readonly browserRenderer: BrowserSubagentRenderer;
   private readonly outputChannel: vscode.OutputChannel;
+
+  private readonly remoteActiveTurns = new Map<string, { turn: ActiveAgyTurn; dispose: () => void }>();
 
   private readonly onDidChangeChatSessionOptionsEmitter = new vscode.EventEmitter<{
     resource: vscode.Uri;
@@ -125,6 +129,12 @@ export class AgySessionContentProvider implements vscode.ChatSessionContentProvi
         options: { mode: this.controller.getSessionMode(sessionId) },
         forkHandler: this.createForkHandler(),
       };
+    }
+
+    const remoteSnapshot = await (this.backend.getActiveTurnSnapshot?.(sessionId).catch(() => undefined) ??
+      Promise.resolve(undefined));
+    if (remoteSnapshot !== undefined) {
+      return this.attachRemoteActiveTurn(remoteSnapshot, cwd);
     }
 
     // A cancelled caller returns immediately, but an already-sent load must retain its
@@ -332,6 +342,128 @@ export class AgySessionContentProvider implements vscode.ChatSessionContentProvi
     };
   }
 
+  private attachRemoteActiveTurn(snapshot: DaemonActiveTurnSnapshot, cwd: string): vscode.ChatSession {
+    const sessionId = snapshot.sessionId;
+    const existing = this.remoteActiveTurns.get(sessionId);
+    if (existing !== undefined) {
+      const title = snapshot.title ?? this.controller.getSessionTitle(sessionId);
+      return {
+        ...(title !== undefined && title.length > 0 ? { title } : {}),
+        history: existing.turn.history,
+        activeResponseCallback: existing.turn.attach,
+        options: { mode: snapshot.mode ?? this.controller.getSessionMode(sessionId) },
+        forkHandler: this.createForkHandler(),
+      };
+    }
+
+    const requestTurn = new vscode.ChatRequestTurn2(
+      snapshot.userPrompt,
+      undefined,
+      [],
+      ANTIGRAVITY_SCHEME,
+      [],
+      undefined,
+      undefined,
+      undefined,
+    );
+    const history = [requestTurn] as unknown as vscode.ChatSession['history'];
+    const turn = new ActiveAgyTurn(history, undefined, () => {
+      void this.backend.cancel(sessionId);
+    });
+
+    const workspaceFolderPaths = ((vscode.workspace as Partial<typeof vscode.workspace>).workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => folder.uri.fsPath);
+    const liveAdapter = new LiveStreamAdapter(
+      this.browserRenderer,
+      sessionId,
+      {
+        push: (part): void => {
+          turn.push(part);
+        },
+        usage: (usage): void => {
+          turn.usage(usage);
+        },
+      },
+      (change): void => {
+        this.controller.setSessionChanges(sessionId, [change]);
+      },
+      (): void => {
+        this.controller.setSessionStatus(sessionId, vscode.ChatSessionStatus.NeedsInput);
+      },
+      this.attachmentDir,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        sessionCwd: cwd,
+        workspaceFolderPaths,
+        ...(this.appDataDir !== undefined ? { appDataDir: this.appDataDir } : {}),
+      },
+    );
+
+    for (const update of snapshot.updates) {
+      liveAdapter.handleUpdate(update);
+    }
+
+    const disposables: vscode.Disposable[] = [];
+    const cleanup = (): void => {
+      if (this.remoteActiveTurns.get(sessionId)?.turn === turn) {
+        this.remoteActiveTurns.delete(sessionId);
+      }
+      for (const disposable of disposables) {
+        disposable.dispose();
+      }
+      disposables.length = 0;
+    };
+
+    const viewerDisposable = this.backend.registerSessionViewer?.(sessionId, false);
+    if (viewerDisposable !== undefined) {
+      disposables.push(viewerDisposable);
+    }
+
+    disposables.push(
+      this.backend.onDidChangeUpdate((event) => {
+        if (event.sessionId === sessionId) {
+          liveAdapter.handleUpdate(event.update);
+        }
+      }),
+    );
+
+    if (this.backend.onDidChangeTurnState !== undefined) {
+      disposables.push(
+        this.backend.onDidChangeTurnState((event) => {
+          if (event.kind === 'finished' && event.sessionId === sessionId) {
+            liveAdapter.markTurnSettled();
+            turn.finish();
+            cleanup();
+          }
+        }),
+      );
+    }
+
+    disposables.push(
+      this.backend.onDidChangeBackendState((event) => {
+        if (!event.ready) {
+          turn.finish();
+          cleanup();
+        }
+      }),
+    );
+
+    this.remoteActiveTurns.set(sessionId, { turn, dispose: cleanup });
+
+    const resolvedTitle = snapshot.title ?? this.controller.getSessionTitle(sessionId);
+    return {
+      ...(resolvedTitle !== undefined && resolvedTitle.length > 0 ? { title: resolvedTitle } : {}),
+      history: turn.history,
+      activeResponseCallback: turn.attach,
+      options: { mode: snapshot.mode ?? this.controller.getSessionMode(sessionId) },
+      forkHandler: this.createForkHandler(),
+    };
+  }
+
   public async provideHandleOptionsChange(
     resource: vscode.Uri,
     updates: readonly vscode.ChatSessionOptionUpdate[],
@@ -374,6 +506,11 @@ export class AgySessionContentProvider implements vscode.ChatSessionContentProvi
   }
 
   public dispose(): void {
+    for (const entry of this.remoteActiveTurns.values()) {
+      entry.turn.finish();
+      entry.dispose();
+    }
+    this.remoteActiveTurns.clear();
     this.onDidChangeChatSessionOptionsEmitter.dispose();
     this.onDidChangeChatSessionProviderOptionsEmitter.dispose();
   }

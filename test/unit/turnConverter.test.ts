@@ -1288,12 +1288,14 @@ describe('TurnConverter', () => {
     expect(subParent.toolName).toBe('invoke_subagent');
     expect(subParent.toolSpecificData).toMatchObject({
       kind: 'subagent',
+      hasStarted: true,
       agentName: 'research',
       description: 'Codebase Researcher',
       modelName: 'gemini-4-neon',
       chatResource: `antigravity:/subagent/${subId}`,
       isChatAvailable: true,
       isActive: false,
+      isError: false,
     });
     const childStep = responseTurn.response[1] as unknown as vscode.ChatToolInvocationPart;
     expect(childStep.subAgentInvocationId).toBe('sub-call-1');

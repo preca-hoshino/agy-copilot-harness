@@ -11,13 +11,18 @@ function buildSessionsProviderSnippet(
     'this.icon={id:"antigravity-logo"};' +
     'this._agySubagentChats=new Map;' +
     '}' +
-    '_ensureAgySubagentChat(chatResourceStr,titleStr){' +
+    '_ensureAgySubagentChat(chatResourceStr,ctxOrTitle){' +
     'const uriCtor=this.resource?.constructor;' +
     'if(typeof uriCtor?.parse!=="function"||typeof chatResourceStr!=="string"||!chatResourceStr.startsWith("antigravity:/subagent/"))return void 0;' +
     'let chatUri;try{chatUri=uriCtor.parse(chatResourceStr);}catch{return void 0;}' +
     'const key=chatUri.toString();' +
+    'const titleStr=typeof ctxOrTitle==="string"?ctxOrTitle:ctxOrTitle?.title;' +
+    'const cleanTitle=typeof titleStr==="string"&&titleStr.trim()?titleStr.trim():"";' +
+    'const nextStatus=typeof ctxOrTitle==="object"&&ctxOrTitle!==null?(ctxOrTitle.isActive===!0?1:ctxOrTitle.isError===!0?3:2):2;' +
     'const existing=this._agySubagentChats.get(key);' +
     'if(existing){' +
+    'existing.status?.set?.(nextStatus,void 0);' +
+    'if(cleanTitle)existing.title?.set?.(cleanTitle,void 0);' +
     'const cur=this._chatsObs?.get?.()??[];' +
     'if(!cur.some(x=>x?.resource?.toString?.()===key))this._chatsObs?.set?.([...cur,existing],void 0);' +
     'return existing;' +
@@ -32,9 +37,9 @@ function buildSessionsProviderSnippet(
     'harness:def?.harness??this.harness,' +
     'createdAt:Date.now(),' +
     'workspace:def?.workspace,' +
-    'title:mkObs(typeof titleStr==="string"&&titleStr.trim()?titleStr.trim():"Subagent"),' +
+    'title:mkObs(cleanTitle||"Subagent"),' +
     'updatedAt:def?.updatedAt,' +
-    'status:mkObs(2),' +
+    'status:mkObs(nextStatus),' +
     'changes:def?.changes,' +
     'changesets:def?.changesets,' +
     'changesSummary:def?.changesSummary,' +
@@ -44,7 +49,7 @@ function buildSessionsProviderSnippet(
     'observeChanges:def?.observeChanges,' +
     'backgroundShells:mkObs([]),' +
     'checkpoints:mkObs(void 0),' +
-    'modelId:def?.modelId,' +
+    'modelId:(typeof ctxOrTitle==="object"&&ctxOrTitle?.modelId)?mkObs(ctxOrTitle.modelId):def?.modelId,' +
     'modelSource:def?.modelSource,' +
     'mode:def?.mode,' +
     'completedStateIcon:mkObs(void 0),' +
@@ -120,25 +125,28 @@ function buildSessionsProviderSnippet(
     'let session;' +
     'const parentRaw=typeof ctx?.parentSessionResource==="string"?ctx.parentSessionResource:"";' +
     'const parentNoFrag=parentRaw?parentRaw.split("#")[0].split("?")[0]:"";' +
+    'const parentPath=parentNoFrag?parentNoFrag.replace(/^[a-zA-Z0-9+.-]+:\\/\\/[^/]*/,"").replace(/^[a-zA-Z0-9+.-]+:/,""):"";' +
     'if(parentNoFrag&&this._sessionCache){' +
     'session=this._sessionCache.get(parentNoFrag);' +
     'if(!session){' +
     'for(const s of this._sessionCache.values()){' +
-    'if(s?.resource?.toString?.()?.split("?")[0]===parentNoFrag){session=s;break;}' +
+    'const sStr=s?.resource?.toString?.()?.split("?")[0];' +
+    'if(sStr===parentNoFrag||(parentPath&&s?.resource?.path===parentPath)){session=s;break;}' +
     '}' +
     '}' +
     '}' +
     'if(!session&&hosts?.get){' +
     'for(const h of hosts.get()){' +
     'const hs=h?.session?.get?.();' +
-    'if(hs?._ensureAgySubagentChat&&(!parentNoFrag||hs.resource?.toString?.()?.split("?")[0]===parentNoFrag)){session=hs;break;}' +
+    'const hsStr=hs?.resource?.toString?.()?.split("?")[0];' +
+    'if(hs?._ensureAgySubagentChat&&(!parentNoFrag||hsStr===parentNoFrag||(parentPath&&hs.resource?.path===parentPath))){session=hs;break;}' +
     '}' +
     '}' +
     'if(!session&&mgmt?.session?.get){' +
     'const active=mgmt.session.get();' +
     'if(active?._ensureAgySubagentChat)session=active;' +
     '}' +
-    'session?._ensureAgySubagentChat?.(chatRes,ctx?.title);' +
+    'session?._ensureAgySubagentChat?.(chatRes,ctx);' +
     '};' +
     'this._register(this.languageModelsService?.onDidChangeLanguageModels?.(()=>{' +
     'this._onDidChangeSessionTypes?.fire?.();' +
@@ -266,7 +274,7 @@ function buildSessionsProviderSnippet(
     '}' +
     'const removed=[];' +
     'for(const[key,cached]of this._sessionCache){' +
-    'if(!seen.has(key)&&cached instanceof AntigravityCacheSession&&!this._inFlightCommits?.has(key))removed.push(cached);' +
+    'if(!seen.has(key)&&cached instanceof AntigravityCacheSession&&!this._inFlightCommits?.has(key)&&cached.status?.get?.()!==1)removed.push(cached);' +
     '}' +
     'for(const item of removed)this._sessionCache.delete(item.resource.toString());' +
     'if(added.length>0||removed.length>0||changed.length>0){' +

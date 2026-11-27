@@ -178,7 +178,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     return;
   }
 
-  const backend = new AgyBackendManager(context.globalStorageUri.fsPath, outputChannel);
+  const daemonScriptPath = path.join(context.extensionPath, 'dist', 'daemon.js');
+  const backend = new AgyBackendManager(context.globalStorageUri.fsPath, outputChannel, {
+    daemonScriptPath,
+  });
   const quotaService = new AgyQuotaService(backend, outputChannel);
   const browserRenderer = new BrowserSubagentRenderer();
   const lmProvider = new AgyLanguageModelProvider(backend, quotaService);

@@ -276,6 +276,53 @@ export class AgySessionController implements vscode.Disposable {
       }),
     );
 
+    if (this.backend.onDidChangeTurnState !== undefined) {
+      this.disposables.push(
+        this.backend.onDidChangeTurnState((event) => {
+          if (this.disposed) {
+            return;
+          }
+          if (event.kind === 'started') {
+            if (
+              event.turn.cwd !== undefined &&
+              event.turn.cwd.length > 0 &&
+              !this.sessionCwds.has(event.turn.sessionId)
+            ) {
+              this.sessionCwds.set(event.turn.sessionId, normalizeAcpCwd(event.turn.cwd));
+            }
+            if (
+              event.turn.title !== undefined &&
+              event.turn.title.length > 0 &&
+              !this.sessionTitles.has(event.turn.sessionId)
+            ) {
+              this.sessionTitles.set(event.turn.sessionId, event.turn.title);
+            }
+            const nextStatus =
+              event.turn.status === 'needs_input'
+                ? vscode.ChatSessionStatus.NeedsInput
+                : vscode.ChatSessionStatus.InProgress;
+            this.setSessionStatus(event.turn.sessionId, nextStatus);
+            const existing = this.controller.items.get(buildSessionResource(event.turn.sessionId));
+            if (existing === undefined) {
+              void this.refreshSessions();
+            }
+          } else if (event.kind === 'stateChanged') {
+            const nextStatus =
+              event.status === 'needs_input'
+                ? vscode.ChatSessionStatus.NeedsInput
+                : vscode.ChatSessionStatus.InProgress;
+            this.setSessionStatus(event.sessionId, nextStatus);
+          } else {
+            this.setSessionStatus(
+              event.sessionId,
+              event.error !== undefined ? vscode.ChatSessionStatus.Failed : vscode.ChatSessionStatus.Completed,
+            );
+            void this.refreshSessions();
+          }
+        }),
+      );
+    }
+
     this.startConversationsWatcher();
   }
 
@@ -329,6 +376,19 @@ export class AgySessionController implements vscode.Disposable {
       return;
     }
 
+    const daemonActiveTurns = await (this.backend.getActiveTurns?.().catch(() => []) ?? Promise.resolve([]));
+    for (const turn of daemonActiveTurns) {
+      const nextStatus =
+        turn.status === 'needs_input' ? vscode.ChatSessionStatus.NeedsInput : vscode.ChatSessionStatus.InProgress;
+      this.sessionStatuses.set(turn.sessionId, nextStatus);
+      if (turn.cwd !== undefined && turn.cwd.length > 0 && !this.sessionCwds.has(turn.sessionId)) {
+        this.sessionCwds.set(turn.sessionId, normalizeAcpCwd(turn.cwd));
+      }
+      if (turn.title !== undefined && turn.title.length > 0 && !this.sessionTitles.has(turn.sessionId)) {
+        this.sessionTitles.set(turn.sessionId, turn.title);
+      }
+    }
+
     if (fromWatcher) {
       this.lastWatcherRefreshAt = Date.now();
     }
@@ -347,24 +407,75 @@ export class AgySessionController implements vscode.Disposable {
     const seenIds = new Set<string>();
 
     for (const summary of sortedSummaries) {
-      if (
-        summary.sessionId.length === 0 ||
-        seenIds.has(summary.sessionId) ||
-        this.knownSubagentSessionIds.has(summary.sessionId)
-      ) {
+      if (summary.sessionId.length === 0 || seenIds.has(summary.sessionId)) {
         continue;
       }
       seenIds.add(summary.sessionId);
-      const cwd = typeof summary.cwd === 'string' ? normalizeAcpCwd(summary.cwd) : undefined;
-      if (cwd === undefined) {
-        this.sessionCwds.delete(summary.sessionId);
-      } else {
+      const cwd =
+        typeof summary.cwd === 'string' ? normalizeAcpCwd(summary.cwd) : this.sessionCwds.get(summary.sessionId);
+      if (cwd !== undefined) {
         this.sessionCwds.set(summary.sessionId, cwd);
+      }
+      if (this.knownSubagentSessionIds.has(summary.sessionId)) {
+        continue;
       }
       if (!this.matchesWindowCwd(cwd)) {
         continue;
       }
-      items.push(this.mapSummaryToItem(summary));
+      items.push(this.mapSummaryToItem(summary, cwd));
+    }
+
+    for (const turn of daemonActiveTurns) {
+      if (seenIds.has(turn.sessionId) || this.knownSubagentSessionIds.has(turn.sessionId)) {
+        continue;
+      }
+      const turnCwd =
+        turn.cwd !== undefined && turn.cwd.length > 0
+          ? normalizeAcpCwd(turn.cwd)
+          : this.sessionCwds.get(turn.sessionId);
+      if (!this.matchesWindowCwd(turnCwd) && !(this.isAgentSessionsWindow() && turnCwd === undefined)) {
+        continue;
+      }
+      seenIds.add(turn.sessionId);
+      items.unshift(
+        this.mapSummaryToItem(
+          {
+            sessionId: turn.sessionId,
+            cwd: turnCwd ?? '',
+            title:
+              turn.title ?? (turn.userPrompt.length > 0 ? truncateTitle(turn.userPrompt) : 'New Antigravity Session'),
+            updatedAt: new Date(turn.startedAt).toISOString(),
+          },
+          turnCwd,
+        ),
+      );
+    }
+
+    const preservedActiveItems: vscode.ChatSessionItem[] = [];
+    this.controller.items.forEach((existingItem) => {
+      const existingId = extractSessionIdFromUri(existingItem.resource);
+      if (
+        existingId.length === 0 ||
+        seenIds.has(existingId) ||
+        this.knownSubagentSessionIds.has(existingId) ||
+        (this.newSessionIds.has(existingId) && !this.untitledToRealId.has(existingId))
+      ) {
+        return;
+      }
+      const isRunning =
+        existingItem.status === vscode.ChatSessionStatus.InProgress ||
+        this.sessionStatuses.get(existingId) === vscode.ChatSessionStatus.InProgress ||
+        this.activeTurnSnapshotProvider?.(existingId) !== undefined;
+      if (!isRunning) {
+        return;
+      }
+      const existingCwd = this.sessionCwds.get(existingId);
+      if (this.matchesWindowCwd(existingCwd) || (this.isAgentSessionsWindow() && existingCwd === undefined)) {
+        preservedActiveItems.push(existingItem);
+      }
+    });
+    if (preservedActiveItems.length > 0) {
+      items.unshift(...preservedActiveItems);
     }
 
     for (const untitledId of this.newSessionIds) {
@@ -1045,7 +1156,7 @@ export class AgySessionController implements vscode.Disposable {
     };
   }
 
-  private mapSummaryToItem(summary: AcpSessionSummary): vscode.ChatSessionItem {
+  private mapSummaryToItem(summary: AcpSessionSummary, resolvedCwd?: string): vscode.ChatSessionItem {
     const resource = buildSessionResource(summary.sessionId);
     const trimmedTitle = summary.title?.trim();
     const label =
@@ -1055,17 +1166,31 @@ export class AgySessionController implements vscode.Disposable {
 
     this.sessionTitles.set(summary.sessionId, label);
 
-    const normalizedCwd = normalizeAcpCwd(summary.cwd);
+    const normalizedCwd = resolvedCwd ?? (typeof summary.cwd === 'string' ? normalizeAcpCwd(summary.cwd) : '');
+    const existingItem = this.controller.items.get(resource);
+    const status = this.sessionStatuses.get(summary.sessionId) ?? vscode.ChatSessionStatus.Completed;
     const item = this.controller.createChatSessionItem(resource, label);
     item.iconPath = new vscode.ThemeIcon('antigravity-logo');
-    item.status = this.sessionStatuses.get(summary.sessionId) ?? vscode.ChatSessionStatus.Completed;
+    item.status = status;
 
     applyLocationToItem(item, label, normalizedCwd);
 
     const updatedMs = parseTimestampMs(summary.updatedAt);
-    if (updatedMs !== undefined) {
+    if (status === vscode.ChatSessionStatus.InProgress) {
+      if (existingItem?.timing !== undefined) {
+        item.timing = { ...existingItem.timing };
+      } else if (updatedMs !== undefined) {
+        item.timing = {
+          created: updatedMs,
+          lastRequestStarted: updatedMs,
+        };
+      }
+    } else if (updatedMs !== undefined) {
       item.timing = {
-        created: updatedMs,
+        created: existingItem?.timing?.created ?? updatedMs,
+        ...(existingItem?.timing?.lastRequestStarted !== undefined
+          ? { lastRequestStarted: existingItem.timing.lastRequestStarted }
+          : {}),
         lastRequestEnded: updatedMs,
       };
     }

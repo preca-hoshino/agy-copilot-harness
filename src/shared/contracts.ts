@@ -10,6 +10,12 @@ import type {
   AcpSessionPromptResult,
   AcpSessionUpdate,
 } from '../acp/acpTypes.js';
+import type {
+  DaemonActiveTurnInfo,
+  DaemonActiveTurnSnapshot,
+  DaemonPromptMetadata,
+  DaemonTurnEvent,
+} from '../acp/daemonProtocol.js';
 
 export const ANTIGRAVITY_SCHEME = 'antigravity';
 export const EXTENSION_ID = 'antigravity.agy-copilot-harness';
@@ -111,9 +117,13 @@ export interface AcpBackendInterface {
   readonly csrfToken: string;
   readonly onDidChangeUpdate: vscode.Event<{ sessionId: string; update: AcpSessionUpdate }>;
   readonly onDidChangeBackendState: vscode.Event<{ ready: boolean; error?: string | undefined }>;
+  readonly onDidChangeTurnState?: vscode.Event<DaemonTurnEvent>;
   registerPermissionPrompt?: (sessionId: string, prompt: PermissionPrompt) => vscode.Disposable;
   registerElicitationPrompt?: (sessionId: string, prompt: ElicitationPrompt) => vscode.Disposable;
   registerFileWriteHandler?: (sessionId: string, handler: FileWriteHandler) => vscode.Disposable;
+  registerSessionViewer?: (sessionId: string, hasInteractiveHandler?: boolean) => vscode.Disposable;
+  getActiveTurns?: () => Promise<DaemonActiveTurnInfo[]>;
+  getActiveTurnSnapshot?: (sessionId: string) => Promise<DaemonActiveTurnSnapshot | undefined>;
   getAvailableCommands?: (sessionId?: string) => AgySlashCommandDescriptor[];
   onDidChangeAvailableCommands?: (listener: () => void) => vscode.Disposable;
   fetchSlashCommands?: (workspaceUris?: string[], sessionId?: string) => Promise<AgySlashCommandDescriptor[]>;
@@ -138,6 +148,7 @@ export interface AcpBackendInterface {
     sessionId: string,
     content: AcpContentBlock[],
     token?: vscode.CancellationToken,
+    metadata?: DaemonPromptMetadata,
   ) => Promise<AcpSessionPromptResult>;
   waitForConversationFullyIdle: (sessionId: string, token: vscode.CancellationToken) => Promise<void>;
   cancel: (sessionId: string) => Promise<void>;

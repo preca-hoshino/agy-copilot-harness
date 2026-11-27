@@ -45,10 +45,13 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -SkipUiPatch
 | `antigravityHarness.cliPath` | `""` | Path to `agy` / `agy.exe`. Empty means auto-discovery. |
 | `antigravityHarness.appDataDir` | `antigravity` | App data directory under `~/.gemini`. Keep the default to share login and sessions with the desktop app/IDE. |
 | `antigravityHarness.mainAgent` | `""` | Custom main agent for the backend. Reload VS Code after changing. |
+| `antigravityHarness.proxy` | `""` | HTTP(S) proxy URL for the agy process, e.g. `http://127.0.0.1:7890`. Empty inherits the existing proxy environment. Local loopback addresses are excluded when a proxy is configured. |
 | `antigravityHarness.defaultMode` | `default` | Default mode for new sessions: `default`, `accept-edits`, `auto`, or `plan`. |
 | `antigravityHarness.quotaRefreshIntervalSec` | `60` | Quota polling interval (minimum 15). |
 | `antigravityHarness.mirrorTerminals` | `false` | Mirror backend terminal runs into integrated terminals. |
 | `antigravityHarness.showStatusBarQuota` | `true` | Show the quota indicator in the status bar. |
+
+Set `antigravityHarness.proxy` in VS Code user settings, then run **Antigravity: Restart ACP Backend** to apply changes (including clearing the proxy). In daemon mode this restarts the shared agy process, so wait for active turns in all windows to finish first. Reloading a window alone can reuse the running backend without applying the new proxy.
 
 ## Optional UI patch
 

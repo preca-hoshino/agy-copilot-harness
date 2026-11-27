@@ -161,6 +161,12 @@
           "default": "",
           "description": "Antigravity main agent name for the ACP backend. Leave empty for the default agent. Reload VS Code after changing this setting."
         },
+        "antigravityHarness.proxy": {
+          "type": "string",
+          "default": "",
+          "scope": "machine",
+          "description": "HTTP(S) proxy URL for the agy backend (for example, http://127.0.0.1:7890). Leave empty to inherit the process environment. Run Antigravity: Restart ACP Backend after changing this setting."
+        },
         "antigravityHarness.defaultMode": {
           "type": "string",
           "enum": [
@@ -187,6 +193,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show Antigravity quota indicator in the VS Code status bar."
+        },
+        "antigravityHarness.useBackgroundDaemon": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run a shared background daemon so agy.exe stays resident across window reloads and syncs active sessions between Agents and IDE windows."
         }
       }
     },

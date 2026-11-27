@@ -33,7 +33,7 @@ export class ActiveAgyTurn {
 
   public constructor(
     public readonly history: vscode.ChatSession['history'],
-    stream: vscode.ChatResponseStream,
+    stream: vscode.ChatResponseStream | undefined,
     private readonly stopPrompt: () => void,
   ) {
     this.stream = stream;

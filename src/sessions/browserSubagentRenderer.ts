@@ -624,6 +624,7 @@ export class BrowserTrajectoryWatcher {
       const part = new vscode.ChatToolInvocationPart(step.toolName, `${this.parentToolCallId}:${step.stepKey}`);
       part.invocationMessage = step.summary;
       part.pastTenseMessage = step.summary;
+      part.enablePartialUpdate = true;
       part.isComplete = step.isComplete;
       part.isError = step.isError;
       part.subAgentInvocationId = this.parentToolCallId;
@@ -1612,6 +1613,7 @@ function buildGeneralSubagentToolData(params: {
   const displayName = params.typeName.length > 0 ? params.typeName : 'Subagent';
   return {
     kind: 'subagent',
+    hasStarted: true,
     description: params.role,
     agentName: displayName,
     agentDisplayName: displayName,

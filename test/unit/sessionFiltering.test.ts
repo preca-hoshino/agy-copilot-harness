@@ -2335,4 +2335,44 @@ describe('AgySessionController inputState & workspace filtering', () => {
       disposeBackend();
     }
   });
+
+  it('preserves running sessions during refresh when agy.exe omits them or omits their cwd, and retains subagent cwds', async () => {
+    const ws = getMockWorkspace();
+    ws.workspaceFolders = [makeWorkspaceFolder('D:\\repo', 'repo')];
+    let summaries: AcpSessionSummary[] = [
+      { sessionId: 'running-1', cwd: 'D:\\repo', title: 'Active Run' },
+      { sessionId: 'sub-child-1', cwd: 'D:\\repo', title: 'Subagent Child' },
+    ];
+    const { backend, disposeBackend } = createFakeBackend(summaries);
+    vi.spyOn(backend, 'listSessions').mockImplementation(async () => ({ sessions: summaries }));
+    const controller = new AgySessionController(
+      backend,
+      createFakeOutputChannel(),
+      nodePath.join(os.tmpdir(), 'nonexistent-convs'),
+    );
+    controller.registerSubagentSessionId('sub-child-1');
+
+    try {
+      await controller.refreshSessions();
+      controller.setSessionStatus('running-1', vscode.ChatSessionStatus.InProgress);
+      expect(controller.controller.items.get(buildSessionResource('running-1'))).toBeDefined();
+      expect(controller.controller.items.get(buildSessionResource('sub-child-1'))).toBeUndefined();
+      await expect(controller.getSessionCwd('sub-child-1')).resolves.toBe('D:\\repo');
+
+      // Case 1: agy.exe temporarily omits the running session from session/list
+      summaries = [{ sessionId: 'sub-child-1', cwd: 'D:\\repo', title: 'Subagent Child' }];
+      await controller.refreshSessions();
+      const preserved = controller.controller.items.get(buildSessionResource('running-1'));
+      expect(preserved).toBeDefined();
+      expect(preserved?.status).toBe(vscode.ChatSessionStatus.InProgress);
+
+      // Case 2: agy.exe returns the running session without cwd
+      summaries = [{ sessionId: 'running-1', title: 'Active Run' }];
+      await controller.refreshSessions();
+      expect(controller.controller.items.get(buildSessionResource('running-1'))).toBeDefined();
+    } finally {
+      controller.dispose();
+      disposeBackend();
+    }
+  });
 });

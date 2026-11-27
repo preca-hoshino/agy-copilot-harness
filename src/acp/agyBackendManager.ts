@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as http from 'node:http';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
@@ -29,7 +30,25 @@ import type {
   AcpSessionPromptResult,
   AcpSessionUpdate,
 } from './acpTypes.js';
+import { parseBackendProxy, withBackendProxy } from './backendProxy.js';
 import { ClientCapabilitiesHandler } from './clientCapabilitiesHandler.js';
+import type {
+  DaemonActiveTurnInfo,
+  DaemonActiveTurnSnapshot,
+  DaemonAvailableCommandsNotification,
+  DaemonBackendStateNotification,
+  DaemonDiscoveryInfo,
+  DaemonHelloResult,
+  DaemonPromptMetadata,
+  DaemonTurnEvent,
+} from './daemonProtocol.js';
+import {
+  DAEMON_PROTOCOL_VERSION,
+  getDaemonDir,
+  getDaemonInfoPath,
+  getDaemonLockPath,
+  getDaemonPipePath,
+} from './daemonProtocol.js';
 import { JsonRpcError, JsonRpcTransport } from './jsonRpcTransport.js';
 
 const BOOT_AUTH_RETRY_DELAYS_MS: readonly number[] = [400, 600, 800, 1000, 1200];
@@ -428,25 +447,37 @@ function parseConfigOptions(raw: unknown[]): AcpConfigOption[] {
   return result;
 }
 
+export interface AgyBackendManagerOptions {
+  readonly daemonScriptPath?: string | undefined;
+  readonly useBackgroundDaemon?: boolean | undefined;
+}
+
 export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable {
-  public readonly csrfToken: string;
+  private _csrfToken: string;
 
   private readonly storagePath: string;
   private readonly outputChannel: vscode.OutputChannel;
+  private readonly daemonScriptPath: string | undefined;
+  private readonly useBackgroundDaemonOverride: boolean | undefined;
+  private readonly clientId = randomUUID();
   private readonly capabilitiesHandler: ClientCapabilitiesHandler;
   private readonly updateEmitter = new vscode.EventEmitter<{ sessionId: string; update: AcpSessionUpdate }>();
   private readonly backendStateEmitter = new vscode.EventEmitter<{ ready: boolean; error?: string | undefined }>();
   private readonly availableCommandsEmitter = new vscode.EventEmitter<void>();
+  private readonly turnStateEmitter = new vscode.EventEmitter<DaemonTurnEvent>();
 
   public readonly onDidChangeUpdate: vscode.Event<{ sessionId: string; update: AcpSessionUpdate }> =
     this.updateEmitter.event;
   public readonly onDidChangeBackendState: vscode.Event<{ ready: boolean; error?: string | undefined }> =
     this.backendStateEmitter.event;
+  public readonly onDidChangeTurnState: vscode.Event<DaemonTurnEvent> = this.turnStateEmitter.event;
 
   private _isReady = false;
   private _internalHttpPort: number | undefined;
   private process: ChildProcessWithoutNullStreams | undefined;
   private transport: JsonRpcTransport | undefined;
+  private daemonSocket: net.Socket | undefined;
+  private daemonTransport: JsonRpcTransport | undefined;
   private startPromise: Promise<void> | undefined;
   private bootOpQueue: Promise<void> = Promise.resolve();
   private bootAuthCompleted = false;
@@ -469,12 +500,19 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
   private readonly availableCommandsBySession = new Map<string, AgySlashCommandDescriptor[]>();
   private latestAvailableCommands: AgySlashCommandDescriptor[] = [];
   private readonly clientAutoSessions = new Set<string>();
+  private readonly activeViewerCounts = new Map<string, { total: number; interactive: number }>();
 
-  public constructor(storagePath: string, outputChannel: vscode.OutputChannel) {
+  public constructor(storagePath: string, outputChannel: vscode.OutputChannel, options?: AgyBackendManagerOptions) {
     this.storagePath = storagePath;
     this.outputChannel = outputChannel;
-    this.csrfToken = randomUUID();
+    this.daemonScriptPath = options?.daemonScriptPath;
+    this.useBackgroundDaemonOverride = options?.useBackgroundDaemon;
+    this._csrfToken = randomUUID();
     this.capabilitiesHandler = new ClientCapabilitiesHandler(outputChannel);
+  }
+
+  public get csrfToken(): string {
+    return this._csrfToken;
   }
 
   public get isReady(): boolean {
@@ -485,6 +523,17 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     return this._internalHttpPort;
   }
 
+  private isDaemonModeEnabled(): boolean {
+    if (this.daemonScriptPath === undefined || this.daemonScriptPath.length === 0) {
+      return false;
+    }
+    if (this.useBackgroundDaemonOverride !== undefined) {
+      return this.useBackgroundDaemonOverride;
+    }
+    const configured = vscode.workspace.getConfiguration('antigravityHarness').get<boolean>('useBackgroundDaemon');
+    return configured ?? true;
+  }
+
   public setSessionMode(sessionId: string, mode: string): void {
     if (mode === 'auto') {
       this.clientAutoSessions.add(sessionId);
@@ -492,6 +541,9 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
       this.clientAutoSessions.delete(sessionId);
     }
     this.capabilitiesHandler.setSessionMode(sessionId, mode);
+    if (this.daemonTransport !== undefined) {
+      this.daemonTransport.sendNotification('daemon/setSessionMode', { sessionId, mode });
+    }
   }
 
   public registerPermissionPrompt(sessionId: string, prompt: PermissionPrompt): vscode.Disposable {
@@ -510,11 +562,91 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     return [...this.lastKnownConfigOptions];
   }
 
+  public registerSessionViewer(sessionId: string, hasInteractiveHandler = false): vscode.Disposable {
+    const trimmed = sessionId.trim();
+    if (trimmed.length === 0) {
+      return new vscode.Disposable(() => {
+        /* empty sessionId */
+      });
+    }
+    const counts = this.activeViewerCounts.get(trimmed) ?? { total: 0, interactive: 0 };
+    counts.total += 1;
+    if (hasInteractiveHandler) {
+      counts.interactive += 1;
+    }
+    this.activeViewerCounts.set(trimmed, counts);
+    this.sendViewerRegistration(trimmed, counts);
+
+    let disposedViewer = false;
+    return new vscode.Disposable(() => {
+      if (disposedViewer) {
+        return;
+      }
+      disposedViewer = true;
+      const current = this.activeViewerCounts.get(trimmed);
+      if (current === undefined) {
+        return;
+      }
+      current.total = Math.max(0, current.total - 1);
+      if (hasInteractiveHandler) {
+        current.interactive = Math.max(0, current.interactive - 1);
+      }
+      if (current.total === 0) {
+        this.activeViewerCounts.delete(trimmed);
+      }
+      this.sendViewerRegistration(trimmed, current);
+    });
+  }
+
+  private sendViewerRegistration(sessionId: string, counts: { total: number; interactive: number }): void {
+    if (this.daemonTransport === undefined) {
+      return;
+    }
+    this.daemonTransport.sendNotification('daemon/registerSessionViewer', {
+      sessionId,
+      active: counts.total > 0,
+      hasInteractiveHandler: counts.interactive > 0,
+    });
+  }
+
+  public async getActiveTurns(): Promise<DaemonActiveTurnInfo[]> {
+    if (!this.isDaemonModeEnabled()) {
+      return [];
+    }
+    await this.ensureStarted();
+    const transport = this.daemonTransport;
+    if (transport === undefined) {
+      return [];
+    }
+    const raw = await transport.sendRequest<{ turns?: DaemonActiveTurnInfo[] }>('daemon/getActiveTurns', {});
+    return Array.isArray(raw.turns) ? raw.turns : [];
+  }
+
+  public async getActiveTurnSnapshot(sessionId: string): Promise<DaemonActiveTurnSnapshot | undefined> {
+    if (!this.isDaemonModeEnabled() || sessionId.trim().length === 0) {
+      return undefined;
+    }
+    await this.ensureStarted();
+    const transport = this.daemonTransport;
+    if (transport === undefined) {
+      return undefined;
+    }
+    const raw = await transport.sendRequest<{ snapshot?: DaemonActiveTurnSnapshot | null }>(
+      'daemon/getActiveTurnSnapshot',
+      { sessionId },
+    );
+    return raw.snapshot ?? undefined;
+  }
+
   public async ensureStarted(): Promise<void> {
     if (this.disposed) {
       throw new Error('AgyBackendManager has been disposed');
     }
-    if (this._isReady && this.process !== undefined && this.transport !== undefined) {
+    if (this.isDaemonModeEnabled()) {
+      if (this._isReady && this.daemonTransport !== undefined) {
+        return;
+      }
+    } else if (this._isReady && this.process !== undefined && this.transport !== undefined) {
       return;
     }
     if (this.startPromise !== undefined) {
@@ -522,7 +654,7 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
       return;
     }
 
-    const activeStart = this.doStart();
+    const activeStart = this.isDaemonModeEnabled() ? this.doStartDaemonClient() : this.doStart();
     this.startPromise = activeStart;
     try {
       await activeStart;
@@ -535,6 +667,9 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
   public async listSessions(): Promise<AcpSessionListResult> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      return await this.daemonTransport.sendRequest<AcpSessionListResult>('session/list', {}, 60_000);
+    }
     return await this.runSerializedBootOp(async () => {
       return await this.retryOnBootAuth(async () => {
         const transport = this.requireTransport();
@@ -566,6 +701,18 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     token?: vscode.CancellationToken,
   ): Promise<AcpSessionLoadResult> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      if (token?.isCancellationRequested) {
+        throw new vscode.CancellationError();
+      }
+      const result = await this.daemonTransport.sendRequest<AcpSessionLoadResult>(
+        'session/load',
+        { sessionId, cwd },
+        60_000,
+      );
+      this.syncSessionMetadata(result);
+      return result;
+    }
     const owner = this.process;
     return await this.runSerializedBootOp(async () => {
       const result = await this.retryOnBootAuth(async () => {
@@ -588,6 +735,15 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
   public async resumeSession(sessionId: string, cwd: string): Promise<AcpSessionLoadResult> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      const result = await this.daemonTransport.sendRequest<AcpSessionLoadResult>(
+        'session/resume',
+        { sessionId, cwd },
+        60_000,
+      );
+      this.syncSessionMetadata(result);
+      return result;
+    }
     return await this.runSerializedBootOp(async () => {
       const result = await this.retryOnBootAuth(async () => {
         return await this.requireTransport().sendRequest<AcpSessionLoadResult>('session/resume', {
@@ -603,6 +759,11 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
   public async newSession(cwd: string): Promise<AcpSessionLoadResult> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      const result = await this.daemonTransport.sendRequest<AcpSessionLoadResult>('session/new', { cwd }, 60_000);
+      this.syncSessionMetadata(result);
+      return result;
+    }
     return await this.runSerializedBootOp(async () => {
       const result = await this.retryOnBootAuth(async () => {
         return await this.requireTransport().sendRequest<AcpSessionLoadResult>('session/new', {
@@ -621,6 +782,29 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     value: string,
   ): Promise<AcpConfigOption[] | undefined> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      const updated = await this.daemonTransport.sendRequest<AcpConfigOption[]>(
+        'session/set_config_option',
+        { sessionId, configId, value },
+        60_000,
+      );
+      if (Array.isArray(updated)) {
+        this.lastKnownConfigOptions = updated;
+      }
+      if (configId === 'mode') {
+        if (value === 'auto') {
+          this.clientAutoSessions.add(sessionId);
+          this.capabilitiesHandler.setSessionMode(sessionId, 'auto');
+        } else {
+          this.clientAutoSessions.delete(sessionId);
+          const confirmedMode = Array.isArray(updated)
+            ? updated.find((option) => option.id === configId)?.currentValue
+            : undefined;
+          this.capabilitiesHandler.setSessionMode(sessionId, confirmedMode ?? value);
+        }
+      }
+      return Array.isArray(updated) ? updated : undefined;
+    }
     const isClientAutoMode = configId === 'mode' && value === 'auto';
     const wireValue = isClientAutoMode ? 'default' : value;
     const rawResult = await this.runSerializedBootOp(async () => {
@@ -663,8 +847,23 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     sessionId: string,
     content: AcpContentBlock[],
     token?: vscode.CancellationToken,
+    metadata?: DaemonPromptMetadata,
   ): Promise<AcpSessionPromptResult> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      if (token?.isCancellationRequested) {
+        throw new Error('Prompt cancelled before it was sent.');
+      }
+      return await this.daemonTransport.sendRequest<AcpSessionPromptResult>(
+        'session/prompt',
+        {
+          sessionId,
+          prompt: content,
+          ...(metadata !== undefined ? { metadata } : {}),
+        },
+        0,
+      );
+    }
     const owner = this.process;
     const generation = (this.promptGenerations.get(sessionId) ?? 0) + 1;
     this.promptGenerations.set(sessionId, generation);
@@ -698,6 +897,45 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
   }
 
   public async waitForConversationFullyIdle(sessionId: string, token: vscode.CancellationToken): Promise<void> {
+    if (this.daemonTransport !== undefined) {
+      if (token.isCancellationRequested) {
+        throw new Error(
+          'Cannot confirm conversation is fully idle: Idle wait cancelled; background activity may still be running.',
+        );
+      }
+      const transport = this.daemonTransport;
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const cancelSub = token.onCancellationRequested(() => {
+          if (!settled) {
+            settled = true;
+            cancelSub.dispose();
+            reject(
+              new Error(
+                'Cannot confirm conversation is fully idle: Idle wait cancelled; background activity may still be running.',
+              ),
+            );
+          }
+        });
+        transport
+          .sendRequest<unknown>('daemon/waitForIdle', { sessionId }, 0)
+          .then(() => {
+            if (!settled) {
+              settled = true;
+              cancelSub.dispose();
+              resolve();
+            }
+          })
+          .catch((err: unknown) => {
+            if (!settled) {
+              settled = true;
+              cancelSub.dispose();
+              reject(new Error(`Cannot confirm conversation is fully idle: ${toErrorMessage(err)}`));
+            }
+          });
+      });
+      return;
+    }
     const owner = this.promptOwners.get(sessionId);
     this.promptOwners.delete(sessionId);
     if (owner === undefined || owner !== this.process || !this._isReady || this.disposed) {
@@ -769,6 +1007,10 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
   public async cancel(sessionId: string): Promise<void> {
     await Promise.resolve();
+    if (this.daemonTransport !== undefined) {
+      this.daemonTransport.sendNotification('daemon/cancel', { sessionId });
+      return;
+    }
     if (this.transport !== undefined && this._isReady) {
       this.transport.sendNotification('session/cancel', { sessionId });
     }
@@ -776,6 +1018,11 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
   public async logout(): Promise<void> {
     await this.ensureStarted();
+    if (this.daemonTransport !== undefined) {
+      await this.daemonTransport.sendRequest<unknown>('auth/logout', {});
+      this.bootAuthCompleted = false;
+      return;
+    }
     await this.requireTransport().sendRequest<unknown>('auth/logout', {});
     this.bootAuthCompleted = false;
   }
@@ -784,6 +1031,24 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     if (this.disposed) {
       throw new Error('AgyBackendManager has been disposed');
     }
+    if (this.isDaemonModeEnabled()) {
+      const proxy = this.getBackendProxy();
+      if (this.daemonTransport === undefined) {
+        await this.ensureStarted();
+      }
+      const result = await this.daemonTransport?.sendRequest<{ readonly proxyApplied?: boolean }>(
+        'daemon/restartBackend',
+        { proxy },
+        60_000,
+      );
+      if (proxy.length > 0 && result?.proxyApplied !== true) {
+        throw new Error(
+          'The running Antigravity daemon does not support proxy settings. Close all Antigravity Harness windows and let the old daemon exit before reopening VS Code.',
+        );
+      }
+      return;
+    }
+    this.getBackendProxy();
     this.clearReconnectTimer();
     this.consecutiveUnexpectedExits = 0;
     this.intentionalStop = true;
@@ -804,11 +1069,13 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     this.clearReconnectTimer();
     this.clearUptimeResetTimer();
     this.stopLogMonitor();
+    this.teardownDaemonConnection();
     this.teardownActiveInstances();
     this.capabilitiesHandler.dispose();
     this.updateEmitter.dispose();
     this.backendStateEmitter.dispose();
     this.availableCommandsEmitter.dispose();
+    this.turnStateEmitter.dispose();
   }
 
   public getAvailableCommands(sessionId?: string): AgySlashCommandDescriptor[] {
@@ -1087,6 +1354,325 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     }
   }
 
+  private async doStartDaemonClient(): Promise<void> {
+    const cliPath = this.discoverCliPath();
+    const config = vscode.workspace.getConfiguration('antigravityHarness');
+    const configuredAppDataDir = config.get<string>('appDataDir')?.trim();
+    const appDataDir =
+      configuredAppDataDir !== undefined && configuredAppDataDir.length > 0 ? configuredAppDataDir : 'antigravity';
+    const mainAgent = config.get<string>('mainAgent')?.trim() ?? '';
+
+    const proxy = this.getBackendProxy();
+    const socket = await this.connectOrSpawnDaemon(cliPath, appDataDir, mainAgent, proxy);
+    if (this.disposed) {
+      socket.destroy();
+      return;
+    }
+
+    this.daemonSocket = socket;
+    const transport = new JsonRpcTransport(socket, socket, {
+      requestTimeoutMs: 0,
+      onNotification: (method: string, params: unknown): void => {
+        this.handleDaemonNotification(method, params);
+      },
+      onRequest: async (method: string, params: unknown): Promise<unknown> => {
+        return await this.handleDaemonRequest(method, params);
+      },
+      onError: (err: Error): void => {
+        this.outputChannel.appendLine(`[ACP Daemon Client] Transport error: ${err.message}`);
+      },
+      onClose: (): void => {
+        this.handleDaemonDisconnected(transport);
+      },
+    });
+    this.daemonTransport = transport;
+
+    const workspaceFolders = (vscode.workspace.workspaceFolders ?? [])
+      .filter((folder) => folder.uri.scheme === 'file')
+      .map((folder) => folder.uri.fsPath);
+    const windowKind: 'agents' | 'ide' = workspaceFolders.length === 0 ? 'agents' : 'ide';
+
+    try {
+      const hello = await transport.sendRequest<DaemonHelloResult>(
+        'daemon/hello',
+        {
+          clientId: this.clientId,
+          windowKind,
+          workspaceFolders,
+        },
+        60_000,
+      );
+      this._csrfToken = hello.csrfToken;
+      this._internalHttpPort = hello.internalHttpPort;
+      this._isReady = hello.ready;
+      this.bootAuthCompleted = hello.ready;
+      this.lastKnownConfigOptions = [...hello.lastKnownConfigOptions];
+      this.latestAvailableCommands = [...hello.availableCommands];
+      this.consecutiveUnexpectedExits = 0;
+
+      for (const [sessionId, counts] of this.activeViewerCounts.entries()) {
+        this.sendViewerRegistration(sessionId, counts);
+      }
+
+      this.outputChannel.appendLine(
+        `[ACP Daemon Client] Connected to shared daemon (ready=${String(this._isReady)}, activeTurns=${hello.activeTurns.length})`,
+      );
+      this.backendStateEmitter.fire({ ready: this._isReady });
+      this.availableCommandsEmitter.fire();
+    } catch (err: unknown) {
+      if (this.daemonTransport === transport) {
+        this.teardownDaemonConnection();
+      }
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  private getBackendProxy(): string {
+    return parseBackendProxy(vscode.workspace.getConfiguration('antigravityHarness').get<string>('proxy') ?? '');
+  }
+
+  private async connectOrSpawnDaemon(
+    cliPath: string,
+    appDataDir: string,
+    mainAgent: string,
+    proxy: string,
+  ): Promise<net.Socket> {
+    const daemonDir = getDaemonDir(appDataDir);
+    const infoPath = getDaemonInfoPath(appDataDir);
+    const lockPath = getDaemonLockPath(appDataDir);
+    const expectedPipePath = getDaemonPipePath(appDataDir);
+    await fsPromises.mkdir(daemonDir, { recursive: true });
+
+    const existing = await this.tryConnectExistingDaemon(infoPath, expectedPipePath, cliPath, mainAgent);
+    if (existing !== undefined) {
+      return existing;
+    }
+
+    const lockHandle = await this.acquireDaemonLock(lockPath);
+    try {
+      const afterLock = await this.tryConnectExistingDaemon(infoPath, expectedPipePath, cliPath, mainAgent);
+      if (afterLock !== undefined) {
+        return afterLock;
+      }
+
+      const scriptPath = this.daemonScriptPath;
+      if (scriptPath === undefined) {
+        throw new Error('Daemon script path is not configured.');
+      }
+
+      const daemonArgs = [
+        scriptPath,
+        '--cli-path',
+        cliPath,
+        '--app-data-dir',
+        appDataDir,
+        '--main-agent',
+        mainAgent,
+        '--storage-path',
+        this.storagePath,
+        '--pipe-path',
+        expectedPipePath,
+      ];
+      this.outputChannel.appendLine(`[ACP Daemon Client] Spawning background daemon: ${scriptPath}`);
+      const child = spawn(process.execPath, daemonArgs, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          ELECTRON_RUN_AS_NODE: '1',
+          AGY_DAEMON_PROXY: proxy,
+        },
+      });
+      child.unref();
+
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline && !this.disposed) {
+        const socket = await this.tryConnectPipe(expectedPipePath, 1000);
+        if (socket !== undefined) {
+          return socket;
+        }
+        await delay(150);
+      }
+      throw new Error('Timed out waiting for Antigravity background daemon to start.');
+    } finally {
+      await lockHandle.close().catch(() => {
+        /* ignore close failure */
+      });
+      await fsPromises.unlink(lockPath).catch(() => {
+        /* ignore unlink failure */
+      });
+    }
+  }
+
+  private async tryConnectExistingDaemon(
+    infoPath: string,
+    expectedPipePath: string,
+    cliPath: string,
+    mainAgent: string,
+  ): Promise<net.Socket | undefined> {
+    try {
+      const raw = await fsPromises.readFile(infoPath, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed)) {
+        const info = parsed as Partial<DaemonDiscoveryInfo>;
+        if (
+          info.protocolVersion === DAEMON_PROTOCOL_VERSION &&
+          info.cliPath === cliPath &&
+          (info.mainAgent ?? '') === mainAgent &&
+          typeof info.pipePath === 'string' &&
+          info.pipePath.length > 0
+        ) {
+          const socket = await this.tryConnectPipe(info.pipePath, 1500);
+          if (socket !== undefined) {
+            return socket;
+          }
+        }
+      }
+    } catch {
+      // Discovery file missing or unreadable; fall back to probing expected pipe path.
+    }
+    return await this.tryConnectPipe(expectedPipePath, 800);
+  }
+
+  private async tryConnectPipe(pipePath: string, timeoutMs: number): Promise<net.Socket | undefined> {
+    return await new Promise<net.Socket | undefined>((resolve) => {
+      let settled = false;
+      const finish = (socket: net.Socket | undefined): void => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(socket);
+        }
+      };
+      const socket = net.createConnection(pipePath, () => {
+        socket.removeListener('error', onError);
+        finish(socket);
+      });
+      const onError = (): void => {
+        socket.destroy();
+        finish(undefined);
+      };
+      const timer = setTimeout(() => {
+        socket.destroy();
+        finish(undefined);
+      }, timeoutMs);
+      socket.once('error', onError);
+    });
+  }
+
+  private async acquireDaemonLock(lockPath: string): Promise<fsPromises.FileHandle> {
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+      try {
+        return await fsPromises.open(lockPath, 'wx');
+      } catch (err: unknown) {
+        const code = isRecord(err) && typeof err.code === 'string' ? err.code : '';
+        if (code !== 'EEXIST') {
+          throw err;
+        }
+        try {
+          const stat = await fsPromises.stat(lockPath);
+          if (Date.now() - stat.mtimeMs > 15_000) {
+            await fsPromises.unlink(lockPath).catch(() => {
+              /* ignore stale lock unlink failure */
+            });
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          await fsPromises.unlink(lockPath).catch(() => {
+            /* ignore expired lock unlink failure */
+          });
+          return await fsPromises.open(lockPath, 'wx');
+        }
+        await delay(100);
+      }
+    }
+  }
+
+  private handleDaemonNotification(method: string, params: unknown): void {
+    if (method === 'session/update') {
+      this.handleNotification(method, params);
+      return;
+    }
+    if (method === 'daemon/turnEvent' && isRecord(params)) {
+      this.turnStateEmitter.fire(params as unknown as DaemonTurnEvent);
+      return;
+    }
+    if (method === 'daemon/backendState' && isRecord(params)) {
+      const state = params as unknown as DaemonBackendStateNotification;
+      this._isReady = state.ready;
+      this._internalHttpPort = state.internalHttpPort;
+      if (typeof state.csrfToken === 'string' && state.csrfToken.length > 0) {
+        this._csrfToken = state.csrfToken;
+      }
+      this.backendStateEmitter.fire({
+        ready: state.ready,
+        ...(state.error !== undefined ? { error: state.error } : {}),
+      });
+      return;
+    }
+    if (method === 'daemon/availableCommands' && isRecord(params)) {
+      const notif = params as unknown as DaemonAvailableCommandsNotification;
+      const cmds: AgySlashCommandDescriptor[] = Array.isArray(params.commands) ? [...notif.commands] : [];
+      this.latestAvailableCommands = cmds;
+      if (typeof notif.sessionId === 'string' && notif.sessionId.length > 0) {
+        this.availableCommandsBySession.set(notif.sessionId, cmds);
+      }
+      this.availableCommandsEmitter.fire();
+    }
+  }
+
+  private async handleDaemonRequest(method: string, params: unknown): Promise<unknown> {
+    if (method === 'daemon/clientRequest' && isRecord(params)) {
+      const targetMethod = typeof params.method === 'string' ? params.method : '';
+      if (targetMethod.length === 0) {
+        throw new JsonRpcError(-32602, 'Missing daemon/clientRequest method');
+      }
+      return await this.capabilitiesHandler.handleRequest(targetMethod, params.params);
+    }
+    throw new JsonRpcError(-32601, `Unknown daemon client request "${method}"`);
+  }
+
+  private handleDaemonDisconnected(owner: JsonRpcTransport): void {
+    if (this.daemonTransport !== owner) {
+      return;
+    }
+    this.teardownDaemonConnection();
+    if (this.disposed || this.intentionalStop) {
+      this.backendStateEmitter.fire({ ready: false });
+      return;
+    }
+    this.outputChannel.appendLine('[ACP Daemon Client] Disconnected from background daemon; scheduling reconnect.');
+    this.backendStateEmitter.fire({
+      ready: false,
+      error: 'Disconnected from Antigravity background daemon.',
+    });
+    const backoffMs = RECONNECT_BACKOFF_DELAYS_MS[this.consecutiveUnexpectedExits] ?? 5000;
+    this.consecutiveUnexpectedExits += 1;
+    this.clearReconnectTimer();
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.attemptReconnect();
+    }, backoffMs);
+  }
+
+  private teardownDaemonConnection(): void {
+    const transport = this.daemonTransport;
+    const socket = this.daemonSocket;
+    this.daemonTransport = undefined;
+    this.daemonSocket = undefined;
+    this._isReady = false;
+    this._internalHttpPort = undefined;
+    transport?.dispose();
+    if (socket !== undefined && !socket.destroyed) {
+      socket.destroy();
+    }
+  }
+
   private async doStart(): Promise<void> {
     const cliPath = this.discoverCliPath();
     const config = vscode.workspace.getConfiguration('antigravityHarness');
@@ -1118,10 +1704,7 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
     const child = spawn(cliPath, args, {
       cwd: scratchDir,
-      env: {
-        ...process.env,
-        ANTIGRAVITY_SERVER_CSRF_TOKEN: this.csrfToken,
-      },
+      env: withBackendProxy({ ...process.env, ANTIGRAVITY_SERVER_CSRF_TOKEN: this.csrfToken }, this.getBackendProxy()),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

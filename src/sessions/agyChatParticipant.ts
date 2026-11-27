@@ -877,6 +877,7 @@ export class AgyChatParticipant implements vscode.Disposable {
 
       const permissionSubscription = this.backend.registerPermissionPrompt?.(sessionId, permissionHandler);
       const elicitationSubscription = this.backend.registerElicitationPrompt?.(sessionId, elicitationHandler);
+      const viewerSubscription = this.backend.registerSessionViewer?.(sessionId, true);
 
       const fileWriteSubscription = this.backend.registerFileWriteHandler?.(sessionId, async (uri, write) => {
         if (!editTracker.shouldTrackInWorkingSet(uri.fsPath)) {
@@ -913,6 +914,9 @@ export class AgyChatParticipant implements vscode.Disposable {
       }
       if (fileWriteSubscription !== undefined) {
         turnDisposables.push(fileWriteSubscription);
+      }
+      if (viewerSubscription !== undefined) {
+        turnDisposables.push(viewerSubscription);
       }
       for (const disposable of turnDisposables) {
         this.activeDisposables.add(disposable);
@@ -1259,10 +1263,24 @@ export class AgyChatParticipant implements vscode.Disposable {
     running: RunningTurnState,
     onDispatched: () => void,
   ): Promise<AcpSessionPromptResult> {
+    let cwd: string | undefined;
+    try {
+      cwd = await this.controller.getSessionCwd(sessionId);
+    } catch {
+      cwd = undefined;
+    }
+    const title = this.controller.getSessionTitle(sessionId);
+    const mode = this.controller.getSessionMode(sessionId);
+    const metadata = {
+      userPrompt: running.userPrompt,
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(title !== undefined ? { title } : {}),
+      mode,
+    };
     for (let attempt = 0; ; attempt += 1) {
       onDispatched();
       try {
-        return await this.backend.prompt(sessionId, contentBlocks, running.turn.stopToken);
+        return await this.backend.prompt(sessionId, contentBlocks, running.turn.stopToken, metadata);
       } catch (error: unknown) {
         const retryDelayMs = CANCELLING_RETRY_DELAYS_MS[attempt];
         if (
