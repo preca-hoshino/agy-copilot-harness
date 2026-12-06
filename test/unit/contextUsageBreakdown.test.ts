@@ -115,6 +115,31 @@ describe('contextUsageBreakdown', () => {
 
     const fallbackOnly = buildChatResponseUsage({ totalUsed: 12_500 });
     expect(fallbackOnly).toEqual({ promptTokens: 12_500, completionTokens: 0 });
+
+    const withLiveMetadata = buildChatResponseUsage({
+      totalUsed: 62_000,
+      breakdown,
+      modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 60_000, cachedTokens: 1_000, outputTokens: 2_000 }],
+      latestModelCall: { duration: 2_500, outputTokens: 2_000 },
+      contextUsage: { currentTokens: 62_000, tokenLimit: 256_000 },
+    });
+    expect(withLiveMetadata.promptTokenDetails?.[0]).toMatchObject({
+      category: 'System',
+      label: 'System Instructions',
+      __agyLiveUsage: {
+        modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 60_000, cachedTokens: 1_000, outputTokens: 2_000 }],
+        latestModelCall: { duration: 2_500, outputTokens: 2_000 },
+        contextUsage: { currentTokens: 62_000, tokenLimit: 256_000 },
+      },
+    });
+
+    // Without promptTokenDetails, do not fabricate a dummy detail entry just to carry __agyLiveUsage.
+    const noDetailsWithLive = buildChatResponseUsage({
+      totalUsed: 5_000,
+      latestModelCall: { duration: 1_000, outputTokens: 250 },
+      contextUsage: { currentTokens: 5_000, tokenLimit: 128_000 },
+    });
+    expect(noDetailsWithLive).toEqual({ promptTokens: 5_000, completionTokens: 0 });
   });
 
   it('prevents nominal ACP usage.size from overriding authoritative maxContextTokens in AgyLanguageModelProvider', () => {

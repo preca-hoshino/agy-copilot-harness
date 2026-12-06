@@ -61,6 +61,12 @@ export interface AgyModelTokenTotal {
   readonly outputTokens: number;
 }
 
+export interface AgyLatestModelCall {
+  readonly duration: number;
+  readonly outputTokens: number;
+  readonly createdAtMs?: number | undefined;
+}
+
 export interface AgyContextWindowUsage {
   readonly estimatedTokensUsed: number;
   readonly maxContextTokens: number;
@@ -68,6 +74,7 @@ export interface AgyContextWindowUsage {
   readonly completionTokens?: number | undefined;
   readonly tokenGroups: readonly AgyTokenGroupUsage[];
   readonly modelTotals?: readonly AgyModelTokenTotal[] | undefined;
+  readonly latestModelCall?: AgyLatestModelCall | undefined;
 }
 
 export interface ModelQuotaInfo {

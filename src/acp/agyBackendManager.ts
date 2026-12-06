@@ -13,6 +13,7 @@ import type {
   AcpBackendInterface,
   AgyContextWindowUsage,
   AgyForkConversationResult,
+  AgyLatestModelCall,
   AgyModelTokenTotal,
   AgySlashCommandDescriptor,
   AgyTokenGroupUsage,
@@ -334,6 +335,56 @@ function parseContextWindowUsageFrame(
   };
 }
 
+function readChatModelOutputTokens(usage: Record<string, unknown>): number | undefined {
+  const direct = parseNonNegativeTokenCount(usage.outputTokens);
+  if (direct !== undefined) {
+    return direct;
+  }
+  const thinking = parseNonNegativeTokenCount(usage.thinkingOutputTokens);
+  const response = parseNonNegativeTokenCount(usage.responseOutputTokens);
+  if (thinking !== undefined || response !== undefined) {
+    return (thinking ?? 0) + (response ?? 0);
+  }
+  return undefined;
+}
+
+function parseProtobufDurationMs(raw: unknown): number | undefined {
+  if (typeof raw === 'string') {
+    const match = /^(\d+(?:\.\d+)?)s$/i.exec(raw.trim());
+    if (match?.[1] !== undefined) {
+      const ms = Number(match[1]) * 1000;
+      return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+    }
+    return undefined;
+  }
+  if (isRecord(raw)) {
+    const seconds = parseNonNegativeTokenCount(raw.seconds) ?? 0;
+    const nanos = parseNonNegativeTokenCount(raw.nanos) ?? 0;
+    if (raw.seconds === undefined && raw.nanos === undefined) {
+      return undefined;
+    }
+    const ms = seconds * 1000 + nanos / 1_000_000;
+    return Number.isFinite(ms) && ms >= 0 ? ms : undefined;
+  }
+  return undefined;
+}
+
+function parseProtobufTimestampMs(raw: unknown): number | undefined {
+  if (typeof raw === 'string') {
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+  }
+  if (isRecord(raw)) {
+    const seconds = parseNonNegativeTokenCount(raw.seconds);
+    const nanos = parseNonNegativeTokenCount(raw.nanos) ?? 0;
+    if (seconds !== undefined) {
+      const ms = seconds * 1000 + nanos / 1_000_000;
+      return Number.isFinite(ms) && ms > 0 ? ms : undefined;
+    }
+  }
+  return undefined;
+}
+
 function extractLatestOutputTokensFromMetadata(payload: Record<string, unknown> | undefined): number | undefined {
   const rawList: unknown = payload?.generatorMetadata;
   if (!Array.isArray(rawList)) {
@@ -345,16 +396,44 @@ function extractLatestOutputTokensFromMetadata(payload: Record<string, unknown> 
     if (!isRecord(entry) || !isRecord(entry.chatModel) || !isRecord(entry.chatModel.usage)) {
       continue;
     }
-    const usage = entry.chatModel.usage;
-    const direct = parseNonNegativeTokenCount(usage.outputTokens);
-    if (direct !== undefined) {
-      return direct;
+    const tokens = readChatModelOutputTokens(entry.chatModel.usage);
+    if (tokens !== undefined) {
+      return tokens;
     }
-    const thinking = parseNonNegativeTokenCount(usage.thinkingOutputTokens);
-    const response = parseNonNegativeTokenCount(usage.responseOutputTokens);
-    if (thinking !== undefined || response !== undefined) {
-      return (thinking ?? 0) + (response ?? 0);
+  }
+  return undefined;
+}
+
+function extractLatestModelCallFromMetadata(
+  payload: Record<string, unknown> | undefined,
+): AgyLatestModelCall | undefined {
+  const rawList: unknown = payload?.generatorMetadata;
+  if (!Array.isArray(rawList)) {
+    return undefined;
+  }
+  const list: readonly unknown[] = rawList;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const entry = list[i];
+    if (!isRecord(entry) || !isRecord(entry.chatModel) || !isRecord(entry.chatModel.usage)) {
+      continue;
     }
+    const outputTokens = readChatModelOutputTokens(entry.chatModel.usage);
+    if (outputTokens === undefined || outputTokens <= 0) {
+      continue;
+    }
+    const ttftMs = parseProtobufDurationMs(entry.chatModel.timeToFirstToken);
+    const streamingMs = parseProtobufDurationMs(entry.chatModel.streamingDuration);
+    const duration = (ttftMs ?? 0) + (streamingMs ?? 0);
+    if (!Number.isFinite(duration) || duration <= 0) {
+      continue;
+    }
+    const startMeta = isRecord(entry.chatModel.chatStartMetadata) ? entry.chatModel.chatStartMetadata : undefined;
+    const createdAtMs = parseProtobufTimestampMs(startMeta?.createdAt);
+    return {
+      duration: Math.round(duration),
+      outputTokens,
+      ...(createdAtMs !== undefined ? { createdAtMs } : {}),
+    };
   }
   return undefined;
 }
@@ -383,10 +462,7 @@ function extractModelTotalsFromMetadata(payload: Record<string, unknown> | undef
 
     const inputTokens = parseNonNegativeTokenCount(usage.inputTokens) ?? 0;
     const cachedTokens = parseNonNegativeTokenCount(usage.cacheReadTokens) ?? 0;
-    const outputTokens =
-      parseNonNegativeTokenCount(usage.outputTokens) ??
-      (parseNonNegativeTokenCount(usage.thinkingOutputTokens) ?? 0) +
-        (parseNonNegativeTokenCount(usage.responseOutputTokens) ?? 0);
+    const outputTokens = readChatModelOutputTokens(usage) ?? 0;
 
     if (inputTokens === 0 && cachedTokens === 0 && outputTokens === 0) {
       continue;
@@ -1283,6 +1359,7 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
 
     let completionTokens: number | undefined;
     let modelTotals: AgyModelTokenTotal[] = [];
+    let latestModelCall: AgyLatestModelCall | undefined;
     const metadataOffset =
       parsed.generatorMetadataIndex !== undefined ? Math.max(0, parsed.generatorMetadataIndex - 50) : 0;
     if (parsed.generatorMetadataIndex !== undefined) {
@@ -1297,12 +1374,14 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
       );
       completionTokens = extractLatestOutputTokensFromMetadata(metadataPayload);
       modelTotals = extractModelTotalsFromMetadata(metadataPayload);
+      latestModelCall = extractLatestModelCallFromMetadata(metadataPayload);
     }
 
     return {
       ...parsed.usage,
       ...(completionTokens !== undefined ? { completionTokens } : {}),
       ...(modelTotals.length > 0 ? { modelTotals } : {}),
+      ...(latestModelCall !== undefined ? { latestModelCall } : {}),
     };
   }
 

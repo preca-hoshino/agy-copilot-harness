@@ -1,5 +1,26 @@
 import type * as vscode from 'vscode';
-import type { AgyContextWindowUsage, AgyTokenGroupUsage, ChatPromptTokenDetail } from '../shared/contracts.js';
+import type {
+  AgyContextWindowUsage,
+  AgyModelTokenTotal,
+  AgyTokenGroupUsage,
+  ChatPromptTokenDetail,
+} from '../shared/contracts.js';
+
+export interface ChatContextUsageRange {
+  readonly currentTokens: number;
+  readonly tokenLimit: number;
+}
+
+export interface ChatLatestModelCall {
+  readonly duration: number;
+  readonly outputTokens: number;
+}
+
+export interface AgyLiveUsageMetadata {
+  readonly modelTotals?: readonly AgyModelTokenTotal[] | undefined;
+  readonly latestModelCall?: ChatLatestModelCall | undefined;
+  readonly contextUsage?: ChatContextUsageRange | undefined;
+}
 
 interface MappedGroupDescriptor {
   readonly category: string;
@@ -165,6 +186,9 @@ export function mapTokenGroupsToPromptDetails(
 export function buildChatResponseUsage(params: {
   readonly totalUsed: number;
   readonly breakdown?: AgyContextWindowUsage | undefined;
+  readonly modelTotals?: readonly AgyModelTokenTotal[] | undefined;
+  readonly latestModelCall?: ChatLatestModelCall | undefined;
+  readonly contextUsage?: ChatContextUsageRange | undefined;
 }): vscode.ChatResponseUsage {
   const fallbackUsed = Number.isFinite(params.totalUsed) && params.totalUsed > 0 ? params.totalUsed : 0;
   const breakdown = params.breakdown;
@@ -181,9 +205,47 @@ export function buildChatResponseUsage(params: {
   const promptTokens = Math.max(0, effectiveUsed - completionTokens);
   const promptTokenDetails = breakdown !== undefined ? mapTokenGroupsToPromptDetails(breakdown, effectiveUsed) : [];
 
+  const liveUsage: AgyLiveUsageMetadata = {
+    ...(params.modelTotals !== undefined && params.modelTotals.length > 0 ? { modelTotals: params.modelTotals } : {}),
+    ...(params.latestModelCall !== undefined &&
+    Number.isFinite(params.latestModelCall.duration) &&
+    params.latestModelCall.duration > 0 &&
+    Number.isFinite(params.latestModelCall.outputTokens) &&
+    params.latestModelCall.outputTokens > 0
+      ? {
+          latestModelCall: {
+            duration: params.latestModelCall.duration,
+            outputTokens: params.latestModelCall.outputTokens,
+          },
+        }
+      : {}),
+    ...(params.contextUsage !== undefined &&
+    Number.isFinite(params.contextUsage.currentTokens) &&
+    params.contextUsage.currentTokens >= 0 &&
+    Number.isFinite(params.contextUsage.tokenLimit) &&
+    params.contextUsage.tokenLimit > 0
+      ? {
+          contextUsage: {
+            currentTokens: params.contextUsage.currentTokens,
+            tokenLimit: params.contextUsage.tokenLimit,
+          },
+        }
+      : {}),
+  };
+
+  const hasLiveUsage =
+    liveUsage.modelTotals !== undefined ||
+    liveUsage.latestModelCall !== undefined ||
+    liveUsage.contextUsage !== undefined;
+
+  const annotatedDetails =
+    promptTokenDetails.length > 0 && hasLiveUsage
+      ? promptTokenDetails.map((detail, index) => (index === 0 ? { ...detail, __agyLiveUsage: liveUsage } : detail))
+      : promptTokenDetails;
+
   return {
     promptTokens,
     completionTokens,
-    ...(promptTokenDetails.length > 0 ? { promptTokenDetails } : {}),
+    ...(annotatedDetails.length > 0 ? { promptTokenDetails: annotatedDetails } : {}),
   };
 }

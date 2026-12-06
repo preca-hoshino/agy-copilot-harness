@@ -2283,16 +2283,24 @@ describe('AgySessionController inputState & workspace filtering', () => {
           estimatedTokensUsed: 1000,
           maxContextTokens: 1048576,
           completionTokens: 100,
-          tokenGroups: [],
+          tokenGroups: [
+            { name: 'System Prompt', type: 'TOKEN_TYPE_SYSTEM_PROMPT', source: 'TOKEN_SOURCE_SYSTEM', numTokens: 400 },
+            { name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', source: 'TOKEN_SOURCE_USER', numTokens: 600 },
+          ],
           modelTotals: [{ model: 'gemini-4-neon', inputTokens: 1000, cachedTokens: 200, outputTokens: 100 }],
+          latestModelCall: { duration: 9_000, outputTokens: 100, createdAtMs: Date.now() - 60_000 },
         };
       }
       return {
         estimatedTokensUsed: 3500,
         maxContextTokens: 1048576,
         completionTokens: 250,
-        tokenGroups: [],
+        tokenGroups: [
+          { name: 'System Prompt', type: 'TOKEN_TYPE_SYSTEM_PROMPT', source: 'TOKEN_SOURCE_SYSTEM', numTokens: 400 },
+          { name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', source: 'TOKEN_SOURCE_USER', numTokens: 3100 },
+        ],
         modelTotals: [{ model: 'gemini-4-neon', inputTokens: 3500, cachedTokens: 800, outputTokens: 250 }],
+        latestModelCall: { duration: 1_500, outputTokens: 150 },
       };
     });
 
@@ -2311,12 +2319,13 @@ describe('AgySessionController inputState & workspace filtering', () => {
       createFakeOutputChannel(),
     );
 
+    const usageSpy = vi.fn();
     const resource = buildSessionResource('stats-sess');
     const source = new vscode.CancellationTokenSource();
     const turnPromise = participant.createHandler()(
       { prompt: 'Compute metrics', references: [], toolReferences: [], model: { id: 'gemini-4-neon', name: 'Gemini 4 Neon' } } as unknown as vscode.ChatRequest,
       { history: [], chatSessionContext: { chatSessionItem: { resource, label: 'Stats Session' }, isUntitled: false } },
-      { push: vi.fn(), usage: vi.fn() } as unknown as vscode.ChatResponseStream,
+      { push: vi.fn(), usage: usageSpy } as unknown as vscode.ChatResponseStream,
       source.token,
     );
 
@@ -2327,6 +2336,17 @@ describe('AgySessionController inputState & workspace filtering', () => {
       expect(result.details).toBe('Gemini 4 Neon (High)');
       expect(result.metadata?.__agyTurnStats).toMatchObject({
         modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 2500, cachedTokens: 600, outputTokens: 150 }],
+        latestModelCall: { duration: 1500, outputTokens: 150 },
+        contextUsage: { currentTokens: 3500, tokenLimit: 1048576 },
+      });
+      expect(usageSpy).toHaveBeenCalled();
+      const lastEmittedUsage = usageSpy.mock.calls.at(-1)?.[0] as {
+        promptTokenDetails?: Array<{ __agyLiveUsage?: unknown }>;
+      };
+      expect(lastEmittedUsage.promptTokenDetails?.[0]?.__agyLiveUsage).toEqual({
+        modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 2500, cachedTokens: 600, outputTokens: 150 }],
+        latestModelCall: { duration: 1500, outputTokens: 150 },
+        contextUsage: { currentTokens: 3500, tokenLimit: 1048576 },
       });
     } finally {
       source.dispose();

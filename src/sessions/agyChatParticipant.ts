@@ -15,6 +15,7 @@ import type { AgyLanguageModelProvider } from '../models/agyLanguageModelProvide
 import type {
   AcpBackendInterface,
   AgyContextWindowUsage,
+  AgyLatestModelCall,
   AgyModelTokenTotal,
   ElicitationPrompt,
   PermissionPrompt,
@@ -26,7 +27,11 @@ import { AgyEditTracker } from './agyEditTracker.js';
 import type { AgySessionController } from './agySessionController.js';
 import { extractSessionIdFromUri } from './agySessionController.js';
 import type { BrowserSubagentRenderer } from './browserSubagentRenderer.js';
-import { buildChatResponseUsage } from './contextUsageBreakdown.js';
+import {
+  buildChatResponseUsage,
+  type ChatContextUsageRange,
+  type ChatLatestModelCall,
+} from './contextUsageBreakdown.js';
 import { acquireSessionOperation } from './sessionOperationCoordinator.js';
 import { formatResponseDetails } from './subagentTranscript.js';
 import { LiveStreamAdapter } from './turnConverter.js';
@@ -617,19 +622,26 @@ export class AgyChatParticipant implements vscode.Disposable {
       let baselineTotalsByKey:
         | Map<string, { readonly input: number; readonly cached: number; readonly output: number }>
         | undefined;
+      let baselineLatestCall: AgyLatestModelCall | undefined;
+      let baselineRecorded = false;
       let lastBreakdownFetchAt = 0;
       let inFlightBreakdown: Promise<void> | undefined;
       let sawUsageUpdate = false;
       let latestAcpUsed = 0;
+      let latestAcpSize: number | undefined;
       let promptDispatched = false;
       let maybeYieldRef: (() => void) | undefined;
 
-      const recordBaseline = (totals: readonly AgyModelTokenTotal[] | undefined): void => {
-        if (baselineTotalsByKey !== undefined || totals === undefined) {
+      const recordBaseline = (breakdown: AgyContextWindowUsage): void => {
+        if (!baselineRecorded) {
+          baselineRecorded = true;
+          baselineLatestCall = breakdown.latestModelCall;
+        }
+        if (baselineTotalsByKey !== undefined || breakdown.modelTotals === undefined) {
           return;
         }
         const map = new Map<string, { readonly input: number; readonly cached: number; readonly output: number }>();
-        for (const entry of totals) {
+        for (const entry of breakdown.modelTotals) {
           const prev = map.get(entry.model);
           map.set(entry.model, {
             input: (prev?.input ?? 0) + entry.inputTokens,
@@ -640,10 +652,77 @@ export class AgyChatParticipant implements vscode.Disposable {
         baselineTotalsByKey = map;
       };
 
+      const resolveModelDetails = (): {
+        readonly modelDisplayName: string | undefined;
+        readonly responseDetails: string | undefined;
+      } => {
+        const rawModelId = resolvedModel.modelValue.length > 0 ? resolvedModel.modelValue : selectedModelId;
+        const modelDisplayName = resolveLmDisplayName(this.lmProvider, rawModelId) ?? rawModelId;
+        const responseDetails = formatResponseDetails(modelDisplayName, resolvedModel.thoughtLevel);
+        return { modelDisplayName, responseDetails };
+      };
+
+      const computeLiveTurnStats = (
+        totalUsed: number,
+        breakdown: AgyContextWindowUsage | undefined,
+      ): {
+        readonly turnModelTotals: AgyModelTokenTotal[];
+        readonly latestModelCall: ChatLatestModelCall | undefined;
+        readonly contextUsage: ChatContextUsageRange | undefined;
+      } => {
+        const { modelDisplayName, responseDetails } = resolveModelDetails();
+        const turnModelTotals = computeTurnModelTotals({
+          latestTotals: breakdown?.modelTotals,
+          baselineTotalsByKey,
+          formatModelName: (id) => resolveLmDisplayName(this.lmProvider, id) ?? id,
+          fallbackInputTokens: Math.max(totalUsed, latestAcpUsed),
+          fallbackOutputTokens: breakdown?.completionTokens,
+          fallbackModelName: responseDetails ?? modelDisplayName,
+        });
+        const latestModelCall = selectCurrentTurnLatestModelCall({
+          breakdown,
+          baselineCall: baselineLatestCall,
+          baselineRecorded,
+          baselineTotalsByKey,
+          turnStartedAt,
+        });
+        const effectiveUsed =
+          breakdown !== undefined && Number.isFinite(breakdown.estimatedTokensUsed) && breakdown.estimatedTokensUsed > 0
+            ? breakdown.estimatedTokensUsed
+            : Math.max(0, totalUsed);
+        const rawLimit =
+          breakdown !== undefined && breakdown.maxContextTokens > 0
+            ? breakdown.maxContextTokens
+            : latestAcpSize !== undefined && latestAcpSize > 0
+              ? latestAcpSize
+              : typeof this.lmProvider.getModelContextLimit === 'function'
+                ? this.lmProvider.getModelContextLimit(modelKey)
+                : undefined;
+        const contextUsage =
+          rawLimit !== undefined && Number.isFinite(rawLimit) && rawLimit > 0
+            ? { currentTokens: effectiveUsed, tokenLimit: rawLimit }
+            : undefined;
+        return { turnModelTotals, latestModelCall, contextUsage };
+      };
+
+      const buildLiveResponseUsage = (
+        totalUsed: number,
+        breakdown: AgyContextWindowUsage | undefined,
+      ): vscode.ChatResponseUsage => {
+        const stats = computeLiveTurnStats(totalUsed, breakdown);
+        return buildChatResponseUsage({
+          totalUsed,
+          breakdown,
+          modelTotals: stats.turnModelTotals,
+          latestModelCall: stats.latestModelCall,
+          contextUsage: stats.contextUsage,
+        });
+      };
+
       const applyBreakdown = (breakdown: AgyContextWindowUsage, emitToTurn: boolean): void => {
         latestBreakdown = breakdown;
         if (!promptDispatched) {
-          recordBaseline(breakdown.modelTotals);
+          recordBaseline(breakdown);
         }
         if (breakdown.maxContextTokens > 0) {
           this.lmProvider.recordContextWindow(modelKey, breakdown.maxContextTokens, true);
@@ -652,7 +731,7 @@ export class AgyChatParticipant implements vscode.Disposable {
           }
         }
         if (emitToTurn && runningRef?.isTurnSuperseded() !== true && runningRef?.isTurnFinished() !== true) {
-          turn.usage(buildChatResponseUsage({ totalUsed: breakdown.estimatedTokensUsed, breakdown }));
+          turn.usage(buildLiveResponseUsage(breakdown.estimatedTokensUsed, breakdown));
         }
       };
 
@@ -711,6 +790,7 @@ export class AgyChatParticipant implements vscode.Disposable {
           sawUsageUpdate = true;
           latestAcpUsed = usage.used;
           if (typeof usage.size === 'number' && Number.isFinite(usage.size) && usage.size > 0) {
+            latestAcpSize = usage.size;
             this.lmProvider.recordContextWindow(modelKey, usage.size, false);
             if (resolvedModel.modelValue.length > 0 && resolvedModel.modelValue !== modelKey) {
               this.lmProvider.recordContextWindow(resolvedModel.modelValue, usage.size, false);
@@ -720,7 +800,7 @@ export class AgyChatParticipant implements vscode.Disposable {
         },
         editTracker,
         (usage): vscode.ChatResponseUsage => {
-          return buildChatResponseUsage({ totalUsed: usage.used, breakdown: latestBreakdown });
+          return buildLiveResponseUsage(usage.used, latestBreakdown);
         },
         () => {
           runningRef?.notifyStateChanged();
@@ -1041,22 +1121,13 @@ export class AgyChatParticipant implements vscode.Disposable {
             refreshedFinalUsage = true;
           }
 
-          const modelDisplayName =
-            resolveLmDisplayName(
-              this.lmProvider,
-              resolvedModel.modelValue.length > 0 ? resolvedModel.modelValue : selectedModelId,
-            ) ?? (resolvedModel.modelValue.length > 0 ? resolvedModel.modelValue : selectedModelId);
-          const responseDetails = formatResponseDetails(modelDisplayName, resolvedModel.thoughtLevel);
+          const { responseDetails } = resolveModelDetails();
           const completedAt = Date.now();
           const elapsedMs = Math.max(0, completedAt - turnStartedAt);
-          const turnModelTotals = computeTurnModelTotals({
-            latestTotals: latestBreakdown?.modelTotals,
-            baselineTotalsByKey,
-            formatModelName: (id) => resolveLmDisplayName(this.lmProvider, id) ?? id,
-            fallbackInputTokens: latestAcpUsed,
-            fallbackOutputTokens: latestBreakdown?.completionTokens,
-            fallbackModelName: responseDetails ?? modelDisplayName,
-          });
+          const { turnModelTotals, latestModelCall, contextUsage } = computeLiveTurnStats(
+            latestAcpUsed,
+            latestBreakdown,
+          );
 
           const metadata: Record<string, unknown> = {
             sessionId,
@@ -1065,6 +1136,8 @@ export class AgyChatParticipant implements vscode.Disposable {
               elapsedMs,
               completedAt,
               ...(turnModelTotals.length > 0 ? { modelTotals: turnModelTotals } : {}),
+              ...(latestModelCall !== undefined ? { latestModelCall } : {}),
+              ...(contextUsage !== undefined ? { contextUsage } : {}),
             },
           };
           return {
@@ -1126,7 +1199,7 @@ export class AgyChatParticipant implements vscode.Disposable {
                 if (promptDispatched && !this.disposed && this.backend.isReady) {
                   await refreshUsageBreakdown(true, true);
                 } else if (sawUsageUpdate && latestBreakdown !== undefined) {
-                  turn.usage(buildChatResponseUsage({ totalUsed: latestAcpUsed, breakdown: latestBreakdown }));
+                  turn.usage(buildLiveResponseUsage(latestAcpUsed, latestBreakdown));
                 }
               }
               this.controller.recordTurnContext(sessionId, request.prompt, liveAdapter.getAccumulatedMessageText());
@@ -2162,6 +2235,55 @@ interface TurnModelTotalsInput {
   readonly fallbackInputTokens: number;
   readonly fallbackOutputTokens: number | undefined;
   readonly fallbackModelName: string | undefined;
+}
+
+function hasDeltaOutputTokens(
+  latestTotals: readonly AgyModelTokenTotal[] | undefined,
+  baselineTotalsByKey:
+    | ReadonlyMap<string, { readonly input: number; readonly cached: number; readonly output: number }>
+    | undefined,
+): boolean {
+  if (latestTotals === undefined || latestTotals.length === 0) {
+    return false;
+  }
+  for (const entry of latestTotals) {
+    const baseOutput = baselineTotalsByKey?.get(entry.model)?.output ?? 0;
+    if (entry.outputTokens > baseOutput) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function selectCurrentTurnLatestModelCall(params: {
+  readonly breakdown: AgyContextWindowUsage | undefined;
+  readonly baselineCall: AgyLatestModelCall | undefined;
+  readonly baselineRecorded: boolean;
+  readonly baselineTotalsByKey:
+    | ReadonlyMap<string, { readonly input: number; readonly cached: number; readonly output: number }>
+    | undefined;
+  readonly turnStartedAt: number;
+}): ChatLatestModelCall | undefined {
+  const call = params.breakdown?.latestModelCall;
+  if (call === undefined || !Number.isFinite(call.duration) || call.duration <= 0 || call.outputTokens <= 0) {
+    return undefined;
+  }
+  if (call.createdAtMs !== undefined) {
+    if (call.createdAtMs < params.turnStartedAt - 5_000) {
+      return undefined;
+    }
+    return { duration: call.duration, outputTokens: call.outputTokens };
+  }
+  if (hasDeltaOutputTokens(params.breakdown?.modelTotals, params.baselineTotalsByKey)) {
+    return { duration: call.duration, outputTokens: call.outputTokens };
+  }
+  if (!params.baselineRecorded || params.baselineCall === undefined) {
+    return { duration: call.duration, outputTokens: call.outputTokens };
+  }
+  if (params.baselineCall.duration !== call.duration || params.baselineCall.outputTokens !== call.outputTokens) {
+    return { duration: call.duration, outputTokens: call.outputTokens };
+  }
+  return undefined;
 }
 
 function computeTurnModelTotals(input: TurnModelTotalsInput): AgyModelTokenTotal[] {

@@ -300,7 +300,14 @@ describe('backend fully-idle waiting', () => {
 
     const metadataJson = JSON.stringify({
       generatorMetadata: [
-        { chatModel: { usage: { inputTokens: 60_000, outputTokens: '2450' } } },
+        {
+          chatModel: {
+            timeToFirstToken: '0.85s',
+            streamingDuration: '1.65s',
+            chatStartMetadata: { createdAt: '2026-12-06T19:00:00Z' },
+            usage: { inputTokens: 60_000, outputTokens: '2450' },
+          },
+        },
       ],
     });
 
@@ -345,6 +352,11 @@ describe('backend fully-idle waiting', () => {
         estimatedAfterCompaction: 12_000,
         completionTokens: 2_450,
         modelTotals: [{ model: 'Antigravity', inputTokens: 60_000, cachedTokens: 0, outputTokens: 2_450 }],
+        latestModelCall: {
+          duration: 2_500,
+          outputTokens: 2_450,
+          createdAtMs: Date.parse('2026-12-06T19:00:00Z'),
+        },
         tokenGroups: [
           { name: 'System Prompt', type: 'TOKEN_TYPE_SYSTEM_PROMPT', source: 'TOKEN_SOURCE_SYSTEM', numTokens: 8_000 },
           { name: 'Chat Messages', type: 'TOKEN_TYPE_CHAT_MESSAGES', source: 'TOKEN_SOURCE_USER', numTokens: 54_000 },
