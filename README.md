@@ -13,6 +13,7 @@ Run [Google Antigravity](https://antigravity.google) (`agy acp`) natively inside
 
 > [!NOTE]
 > Sessions are read from the ACP backend and are not registered in the standalone Antigravity IDE history.
+> If Antigravity shows **Antigravity Default** while the model list is loading, it will use agy's default model. If prompted to authenticate, run **Antigravity: Sign In with Google**.
 
 ## Requirements
 
@@ -53,6 +54,10 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -SkipUiPatch
 
 Set `antigravityHarness.proxy` in VS Code user settings, then run **Antigravity: Restart ACP Backend** to apply changes (including clearing the proxy). In daemon mode this restarts the shared agy process, so wait for active turns in all windows to finish first. Reloading a window alone can reuse the running backend without applying the new proxy.
 
+- Use `http://` for a plain HTTP CONNECT proxy, even when the destination is HTTPS. Use `https://` only if the proxy listener itself uses TLS; not every client supports TLS to the proxy. Existing `NO_PROXY` entries are preserved. An inherited `NO_PROXY=*` still bypasses the proxy for all destinations.
+- The setting is passed to agy's HTTP and supported gRPC transports; it does not change the browser or system proxy or force agy transports that ignore environment variables to use it. To verify real traffic, check the proxy's access log for Google API `CONNECT` requests during sign-in and a model request. See [the upstream proxy issue](https://github.com/google-antigravity/antigravity-cli/issues/113).
+- **Antigravity: Sign In with Google** now uses [agy's ACP browser OAuth](https://antigravity.google/docs/ide/extensions/acp). Complete sign-in in the browser on the machine running agy; no code needs to be pasted into VS Code. The browser uses its own proxy settings.
+
 ## Optional UI patch
 
 Some UI details cannot be changed through the extension API. The patcher edits the installed VS Code Sessions and Workbench bundles to:
@@ -70,7 +75,8 @@ node scripts\patch-sessions-ui.js --unpatch  # restore the original bundles
 Add `--vscode-root "<install or out\vs path>"` to target a specific installation.
 
 - Close all VS Code windows before patching, and restart afterwards. Under `Program Files`, use an Administrator PowerShell.
-- Re-run `--check` after each VS Code update. `Anchor not found` means the bundle layout changed.
+- Re-run `--check` after each VS Code update. The patcher resolves each hook independently: a hook whose injection point moved is reported as `skipped hooks: <name>` and the remaining hooks are still applied. Only the small set of core hooks (status tooltip, trusted auth, session logo, delegation gate) must resolve; if one of those disappears, the patch stops before touching either bundle.
+- Install with `powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -StrictUiPatch` if you want a skipped or failed UI patch to fail the installation. By default the extension is installed even when the optional UI patch cannot be applied.
 - Backups are stored next to each bundle as `*.agy-harness-<sha256>.bak` and kept after rollback. The patcher refuses to touch bundles with unrecognized edits.
 
 ## Development
