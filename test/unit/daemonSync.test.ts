@@ -50,9 +50,12 @@ describe('AgyDaemonServer multi-client & background persistence', () => {
     vi.stubEnv('HTTP_PROXY', 'http://inherited.invalid:8080');
     vi.stubEnv('HTTPS_PROXY', 'http://inherited.invalid:8443');
     vi.stubEnv('NO_PROXY', 'internal.example');
+    vi.stubEnv('ALL_PROXY', 'http://stale.invalid:7890');
+    vi.stubEnv('grpc_proxy', 'http://stale.invalid:8888');
+    vi.stubEnv('no_grpc_proxy', 'grpc.internal.example');
     const tmpRoot = await createTempDir();
     cleanups.push(async () => {
-      await fsPromises.rm(tmpRoot, { recursive: true, force: true });
+      await fsPromises.rm(tmpRoot, { recursive: true, force: true, maxRetries: 4 });
     });
 
     // Start a tiny local HTTP server to simulate LanguageServerService WaitForConversationFullyIdle
@@ -93,7 +96,10 @@ const readline = require('node:readline');
 fs.writeFileSync(${JSON.stringify(proxyEnvPath)}, JSON.stringify({
   http: process.env.HTTP_PROXY ?? null,
   https: process.env.HTTPS_PROXY ?? null,
+  all: process.env.ALL_PROXY ?? null,
+  grpc: process.env.grpc_proxy ?? null,
   noProxy: process.env.NO_PROXY ?? '',
+  noGrpcProxy: process.env.no_grpc_proxy ?? '',
 }));
 const args = process.argv.slice(2);
 const logIdx = args.indexOf('--log-file');
@@ -110,6 +116,14 @@ rl.on('line', (line) => {
   const req = JSON.parse(line);
   if (req.method === 'initialize') {
     send({ jsonrpc: '2.0', id: req.id, result: { protocolVersion: 1, agentInfo: { name: 'mock-agy', version: '1.0' } } });
+    return;
+  }
+  if (req.method === 'authenticate') {
+    if (req.params.methodId !== 'oauth-personal' || process.env.HTTPS_PROXY !== ${JSON.stringify(initialProxy)}) {
+      send({ jsonrpc: '2.0', id: req.id, error: { code: -32602, message: 'Unexpected OAuth method or proxy' } });
+      return;
+    }
+    send({ jsonrpc: '2.0', id: req.id, result: {} });
     return;
   }
   if (req.method === 'session/prompt') {
@@ -277,8 +291,15 @@ rl.on('line', (line) => {
     expect(await readProxyEnv()).toEqual({
       http: initialProxy,
       https: initialProxy,
+      all: initialProxy,
+      grpc: initialProxy,
       noProxy: expect.stringContaining('localhost,127.0.0.1,::1,[::1],internal.example'),
+      noGrpcProxy: expect.stringContaining('localhost,127.0.0.1,::1,[::1],internal.example,grpc.internal.example'),
     });
+    await expect(t3.sendRequest('authenticate', { methodId: 'oauth-personal' })).resolves.toEqual({});
+    await expect(t3.sendRequest('authenticate', { methodId: 'terminal-login' })).rejects.toThrow(
+      'Unsupported Antigravity authentication method',
+    );
 
     const updatedProxy = 'http://127.0.0.1:8080';
     await expect(t3.sendRequest('daemon/restartBackend', { proxy: updatedProxy })).resolves.toMatchObject({

@@ -43,6 +43,8 @@ import type {
   DaemonTurnEvent,
 } from './daemonProtocol.js';
 import {
+  ACP_GOOGLE_OAUTH_METHOD,
+  ACP_OAUTH_TIMEOUT_MS,
   DAEMON_PROTOCOL_VERSION,
   getDaemonDir,
   getDaemonInfoPath,
@@ -1013,6 +1015,20 @@ export class AgyBackendManager implements AcpBackendInterface, vscode.Disposable
     }
     if (this.transport !== undefined && this._isReady) {
       this.transport.sendNotification('session/cancel', { sessionId });
+    }
+  }
+
+  public async authenticateWithGoogle(): Promise<void> {
+    await this.ensureStarted();
+    const daemon = this.daemonTransport;
+    const transport = daemon ?? this.requireTransport();
+    await transport.sendRequest<unknown>(
+      'authenticate',
+      { methodId: ACP_GOOGLE_OAUTH_METHOD },
+      ACP_OAUTH_TIMEOUT_MS + (daemon !== undefined ? 5_000 : 0),
+    );
+    if (this.transport === transport) {
+      this.bootAuthCompleted = true;
     }
   }
 

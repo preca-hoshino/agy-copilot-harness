@@ -1,5 +1,3 @@
-import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { AgyBackendManager } from './acp/agyBackendManager.js';
@@ -15,8 +13,6 @@ import { AgySessionController } from './sessions/agySessionController.js';
 import { BrowserSubagentRenderer, openMediaPreviewPanel } from './sessions/browserSubagentRenderer.js';
 import { ANTIGRAVITY_SCHEME, AUTH_PROVIDER_ID, EXTENSION_ID } from './shared/contracts.js';
 
-const LOGIN_POLL_INTERVAL_MS = 1500;
-const LOGIN_POLL_MAX_ATTEMPTS = 40;
 const DEFAULT_QUOTA_POLL_SEC = 60;
 const AUTH_SCOPES: readonly string[] = ['antigravity'];
 
@@ -32,36 +28,6 @@ async function syncTrustedExtensionUsage(createIfNone = false): Promise<void> {
   }
 }
 
-function isExistingFile(filePath: string): boolean {
-  try {
-    return fs.statSync(filePath).isFile();
-  } catch {
-    return false;
-  }
-}
-
-function resolveCliExecutable(): string {
-  const config = vscode.workspace.getConfiguration('antigravityHarness');
-  const configured = config.get<string>('cliPath')?.trim();
-  if (configured !== undefined && configured.length > 0) {
-    return configured;
-  }
-
-  const binaryName = process.platform === 'win32' ? 'agy.exe' : 'agy';
-  const defaultBin = path.join(os.homedir(), '.gemini', 'bin', binaryName);
-  if (isExistingFile(defaultBin)) {
-    return defaultBin;
-  }
-
-  return binaryName;
-}
-
-function resolveAppDataDir(): string {
-  const config = vscode.workspace.getConfiguration('antigravityHarness');
-  const configured = config.get<string>('appDataDir')?.trim();
-  return configured !== undefined && configured.length > 0 ? configured : 'antigravity';
-}
-
 function resolveQuotaIntervalSec(): number {
   const config = vscode.workspace.getConfiguration('antigravityHarness');
   const configured = config.get<number>('quotaRefreshIntervalSec');
@@ -69,13 +35,6 @@ function resolveQuotaIntervalSec(): number {
     return configured;
   }
   return DEFAULT_QUOTA_POLL_SEC;
-}
-
-function quoteShellArg(arg: string): string {
-  if (/^[^\s"'`$&|;<>()]+$/.test(arg)) {
-    return arg;
-  }
-  return `"${arg.replaceAll('"', '\\"')}"`;
 }
 
 function resolveMediaArgPath(arg: unknown): string | undefined {
@@ -109,54 +68,6 @@ function resolveMediaArgPath(arg: unknown): string | undefined {
   }
 
   return undefined;
-}
-
-async function delayMs(ms: number): Promise<void> {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-async function runInteractiveLoginFlow(
-  backend: AgyBackendManager,
-  quotaService: AgyQuotaService,
-  sessionController: AgySessionController,
-  outputChannel: vscode.OutputChannel,
-): Promise<void> {
-  const cliPath = resolveCliExecutable();
-  const appDataDir = resolveAppDataDir();
-  const terminal = vscode.window.createTerminal({ name: 'Antigravity Sign In' });
-  terminal.show(false);
-  terminal.sendText(`${quoteShellArg(cliPath)} acp --login --app-data-dir ${quoteShellArg(appDataDir)}`, true);
-
-  const terminalState = { closed: false };
-  const closeSubscription = vscode.window.onDidCloseTerminal((closed) => {
-    if (closed === terminal) {
-      terminalState.closed = true;
-    }
-  });
-
-  try {
-    for (let attempt = 0; attempt < LOGIN_POLL_MAX_ATTEMPTS; attempt += 1) {
-      if (terminalState.closed) {
-        break;
-      }
-      await delayMs(LOGIN_POLL_INTERVAL_MS);
-      const snapshot = await quotaService.refresh(true);
-      if (snapshot.signedIn) {
-        break;
-      }
-    }
-
-    await backend.restart();
-    await quotaService.refresh(true);
-    await sessionController.refreshSessions();
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    outputChannel.appendLine(`[Extension] Interactive login flow error: ${message}`);
-  } finally {
-    closeSubscription.dispose();
-  }
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -228,7 +139,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const participant = vscode.chat.createChatParticipant(ANTIGRAVITY_SCHEME, chatParticipant.createHandler());
 
   const runLogin = async (): Promise<void> => {
-    await runInteractiveLoginFlow(backend, quotaService, sessionController, outputChannel);
+    await backend.authenticateWithGoogle();
+    await quotaService.refresh(true);
+    await sessionController.refreshSessions();
   };
 
   const runLogout = async (): Promise<void> => {
@@ -305,9 +218,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       );
     }),
     vscode.commands.registerCommand('antigravityHarness.signIn', async (): Promise<void> => {
-      await runLogin();
-      if (quotaService.latestSnapshot.signedIn) {
-        await syncTrustedExtensionUsage(true);
+      try {
+        await runLogin();
+        if (quotaService.latestSnapshot.signedIn) {
+          await syncTrustedExtensionUsage(true);
+        }
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        outputChannel.appendLine(`[Extension] Google sign-in failed: ${message}`);
+        void vscode.window.showErrorMessage(`Antigravity Google sign-in failed: ${message}`);
       }
     }),
     vscode.commands.registerCommand('antigravityHarness.signOut', async (): Promise<void> => {

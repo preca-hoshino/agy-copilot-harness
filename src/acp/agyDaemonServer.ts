@@ -29,7 +29,14 @@ import type {
   DaemonSlashCommand,
   DaemonTurnEvent,
 } from './daemonProtocol.js';
-import { DAEMON_PROTOCOL_VERSION, getDaemonDir, getDaemonInfoPath, getDaemonPipePath } from './daemonProtocol.js';
+import {
+  ACP_GOOGLE_OAUTH_METHOD,
+  ACP_OAUTH_TIMEOUT_MS,
+  DAEMON_PROTOCOL_VERSION,
+  getDaemonDir,
+  getDaemonInfoPath,
+  getDaemonPipePath,
+} from './daemonProtocol.js';
 import { JsonRpcError, JsonRpcTransport } from './jsonRpcTransport.js';
 
 const BOOT_AUTH_RETRY_DELAYS_MS: readonly number[] = [400, 600, 800, 1000, 1200];
@@ -607,6 +614,22 @@ export class AgyDaemonServer {
       case 'daemon/waitForIdle': {
         const sessionId = typeof rec.sessionId === 'string' ? rec.sessionId : '';
         await this.waitForTurnIdle(sessionId);
+        return {};
+      }
+      case 'authenticate': {
+        if (rec.methodId !== ACP_GOOGLE_OAUTH_METHOD) {
+          throw new JsonRpcError(-32602, 'Unsupported Antigravity authentication method.');
+        }
+        await this.ensureBackendStarted();
+        const transport = this.requireAcpTransport();
+        await transport.sendRequest<unknown>(
+          'authenticate',
+          { methodId: ACP_GOOGLE_OAUTH_METHOD },
+          ACP_OAUTH_TIMEOUT_MS,
+        );
+        if (this.acpTransport === transport) {
+          this.bootAuthCompleted = true;
+        }
         return {};
       }
       case 'auth/logout': {

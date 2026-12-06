@@ -3,7 +3,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AcpConfigOption, AcpSessionUpdate } from './acpTypes.js';
 
-export const DAEMON_PROTOCOL_VERSION = 1;
+export const DAEMON_PROTOCOL_VERSION = 2;
+export const ACP_GOOGLE_OAUTH_METHOD = 'oauth-personal';
+export const ACP_OAUTH_TIMEOUT_MS: number = 5 * 60_000;
 
 export interface DaemonSlashCommand {
   name: string;
@@ -100,11 +102,11 @@ export function getDaemonDir(appDataDir: string, homeDir: string = os.homedir())
 }
 
 export function getDaemonInfoPath(appDataDir: string, homeDir: string = os.homedir()): string {
-  return path.join(getDaemonDir(appDataDir, homeDir), 'harness_daemon.json');
+  return path.join(getDaemonDir(appDataDir, homeDir), `harness_daemon_v${DAEMON_PROTOCOL_VERSION}.json`);
 }
 
 export function getDaemonLockPath(appDataDir: string, homeDir: string = os.homedir()): string {
-  return path.join(getDaemonDir(appDataDir, homeDir), 'harness_daemon.lock');
+  return path.join(getDaemonDir(appDataDir, homeDir), `harness_daemon_v${DAEMON_PROTOCOL_VERSION}.lock`);
 }
 
 export function getDaemonPipePath(
@@ -115,7 +117,7 @@ export function getDaemonPipePath(
   const safeAppData = appDataDir.replace(/[^a-zA-Z0-9_-]/g, '_') || 'antigravity';
   if (platform === 'win32') {
     const hash = createHash('sha256').update(`${homeDir}:${appDataDir}`).digest('hex').slice(0, 12);
-    return `\\\\.\\pipe\\agy-harness-${safeAppData}-${hash}`;
+    return `\\\\.\\pipe\\agy-harness-v${DAEMON_PROTOCOL_VERSION}-${safeAppData}-${hash}`;
   }
-  return path.join(getDaemonDir(appDataDir, homeDir), 'harness_daemon.sock');
+  return path.join(getDaemonDir(appDataDir, homeDir), `harness_daemon_v${DAEMON_PROTOCOL_VERSION}.sock`);
 }
