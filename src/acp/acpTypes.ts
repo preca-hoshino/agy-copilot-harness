@@ -48,7 +48,7 @@ export interface AcpInitializeResult {
 
 export interface AcpSessionSummary {
   sessionId: string;
-  cwd: string;
+  cwd?: string | undefined;
   title?: string | undefined;
   updatedAt?: string | undefined;
 }

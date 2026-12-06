@@ -77,8 +77,8 @@ import { AgyBackendManager } from '../../src/acp/agyBackendManager.js';
 const AGY_EXE_PATH = 'C:\\Users\\preca\\.gemini\\bin\\agy.exe';
 const HAS_AGY_BINARY = fs.existsSync(AGY_EXE_PATH);
 
-function normalizeSessionCwd(rawCwd: string): string {
-  const decoded = decodeURIComponent(rawCwd);
+function normalizeSessionCwd(rawCwd: string | undefined): string {
+  const decoded = decodeURIComponent(rawCwd ?? '');
   const winDriveMatch = /^\/([a-zA-Z]):\/(.*)$/.exec(decoded);
   if (winDriveMatch?.[1] !== undefined && winDriveMatch[2] !== undefined) {
     return `${winDriveMatch[1].toUpperCase()}:\\${winDriveMatch[2].replace(/\//g, '\\')}`;
