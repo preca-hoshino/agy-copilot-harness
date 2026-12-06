@@ -39,7 +39,9 @@ const {
   buildSessionsSubagentOpenerSnippet,
   buildSessionsSubagentTrackSnippet,
 } = requireFromProject('./scripts/ui-patch/snippets/sessions-provider.js');
-const { buildLiveTurnStatsSnippet } = requireFromProject('./scripts/ui-patch/snippets/session-usage.js');
+const { buildLiveTurnStatsSnippet, buildLiveUsageProgressSnippet } = requireFromProject(
+  './scripts/ui-patch/snippets/session-usage.js',
+);
 
 class FakeInvocation {
   public readonly confirm = vi.fn();
@@ -1192,7 +1194,7 @@ describe('Antigravity Sessions Window provider snippet', () => {
           {
             content: {
               value:
-                '<!--AGY_USAGE:{"used":4200,"size":1000000,"completionTokens":200,"elapsedMs":1500,"completedAt":1700000001500,"responseDetails":"Gemini 4 Neon (High)","modelTotals":[{"model":"Gemini 4 Neon","inputTokens":4000,"cachedTokens":1000,"outputTokens":200}]}-->',
+                '<!--AGY_USAGE:{"used":4200,"size":1000000,"completionTokens":200,"elapsedMs":1500,"completedAt":1700000001500,"responseDetails":"Gemini 4 Neon (High)","latestModelCall":{"duration":2000,"outputTokens":200},"modelTotals":[{"model":"Gemini 4 Neon","inputTokens":4000,"cachedTokens":1000,"outputTokens":200}]}-->',
             },
           },
         ],
@@ -1208,6 +1210,8 @@ describe('Antigravity Sessions Window provider snippet', () => {
       kind: 'usage',
       promptTokens: 4000,
       completionTokens: 200,
+      latestModelCall: { duration: 2000, outputTokens: 200 },
+      contextUsage: { currentTokens: 4200, tokenLimit: 1000000 },
       modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 4000, cachedTokens: 1000, outputTokens: 200 }],
     });
 
@@ -1228,6 +1232,8 @@ describe('Antigravity Sessions Window provider snippet', () => {
           __agyTurnStats: {
             elapsedMs: 2450,
             completedAt: 1700000002450,
+            latestModelCall: { duration: 1600, outputTokens: 200 },
+            contextUsage: { currentTokens: 4200, tokenLimit: 1000000 },
             modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 4000, cachedTokens: 500, outputTokens: 200 }],
           },
         },
@@ -1239,11 +1245,85 @@ describe('Antigravity Sessions Window provider snippet', () => {
       kind: 'usage',
       promptTokens: 4000,
       completionTokens: 200,
+      latestModelCall: { duration: 1600, outputTokens: 200 },
+      contextUsage: { currentTokens: 4200, tokenLimit: 1000000 },
       modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 4000, cachedTokens: 500, outputTokens: 200 }],
     });
 
     // Also ensure direct helper ignores turns missing __agyTurnStats.
     applyLiveTurnStats({ response: { setElapsedMs: vi.fn() } }, { metadata: {} });
+  });
+
+  it('forwards live latestModelCall, modelTotals, and contextUsage in $handleProgressChunk only for antigravity', () => {
+    const progressSnippet = buildLiveUsageProgressSnippet(
+      { item: 'p', isSubagent: 'a', response: 'd' },
+      { sessionType: 'sessionTypeFn' },
+    );
+    const setUsage = vi.fn();
+    const fallbackSetUsage = vi.fn();
+    const execProgress = (item: Record<string, unknown>, scheme: string, isSubagent = false) => {
+      runInNewContext(
+        `(function(p,a,d,sessionTypeFn,fallback){for(let once=0;once<1;once++){${progressSnippet}fallback();}})`,
+        {
+          sessionTypeFn: (uri: { scheme: string }) => uri.scheme,
+        },
+      )(item, isSubagent, { session: { sessionResource: { scheme } }, setUsage }, (uri: { scheme: string }) => uri.scheme, fallbackSetUsage);
+    };
+
+    execProgress(
+      {
+        kind: 'usage',
+        promptTokens: 3800,
+        completionTokens: 200,
+        promptTokenDetails: [
+          {
+            category: 'System',
+            label: 'System Instructions',
+            percentageOfPrompt: 20,
+            __agyLiveUsage: {
+              latestModelCall: { duration: 2000, outputTokens: 200 },
+              contextUsage: { currentTokens: 4000, tokenLimit: 1000000 },
+              modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 3800, cachedTokens: 500, outputTokens: 200 }],
+            },
+          },
+          { category: 'User Context', label: 'Messages', percentageOfPrompt: 80 },
+        ],
+      },
+      'antigravity',
+    );
+    expect(fallbackSetUsage).not.toHaveBeenCalled();
+    expect(setUsage).toHaveBeenCalledWith({
+      kind: 'usage',
+      promptTokens: 3800,
+      completionTokens: 200,
+      outputBuffer: undefined,
+      copilotCredits: undefined,
+      promptTokenDetails: [
+        { category: 'System', label: 'System Instructions', percentageOfPrompt: 20 },
+        { category: 'User Context', label: 'Messages', percentageOfPrompt: 80 },
+      ],
+      latestModelCall: { duration: 2000, outputTokens: 200 },
+      contextUsage: { currentTokens: 4000, tokenLimit: 1000000 },
+      modelTotals: [{ model: 'Gemini 4 Neon', inputTokens: 3800, cachedTokens: 500, outputTokens: 200 }],
+    });
+
+    execProgress(
+      {
+        kind: 'usage',
+        promptTokens: 100,
+        completionTokens: 50,
+        promptTokenDetails: [
+          {
+            category: 'System',
+            label: 'System Instructions',
+            percentageOfPrompt: 100,
+            __agyLiveUsage: { latestModelCall: { duration: 500, outputTokens: 50 } },
+          },
+        ],
+      },
+      'copilot',
+    );
+    expect(fallbackSetUsage).toHaveBeenCalledOnce();
   });
 
   it('registers antigravity:/subagent/ child chats into AntigravityCacheSession._chatsObs for Split View', () => {

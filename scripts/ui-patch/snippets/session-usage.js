@@ -107,6 +107,21 @@ function extractHistoryUsageParts(history, sessionResource) {
           if (validModelTotals) {
             part.modelTotals = validModelTotals;
           }
+          if (
+            parsed.latestModelCall &&
+            typeof parsed.latestModelCall === 'object' &&
+            typeof parsed.latestModelCall.duration === 'number' &&
+            Number.isFinite(parsed.latestModelCall.duration) &&
+            parsed.latestModelCall.duration > 0 &&
+            typeof parsed.latestModelCall.outputTokens === 'number' &&
+            Number.isFinite(parsed.latestModelCall.outputTokens) &&
+            parsed.latestModelCall.outputTokens > 0
+          ) {
+            part.latestModelCall = {
+              duration: parsed.latestModelCall.duration,
+              outputTokens: parsed.latestModelCall.outputTokens,
+            };
+          }
           if (Array.isArray(parsed.details) && parsed.details.length > 0) {
             const details = parsed.details.filter(
               (detail) =>
@@ -138,6 +153,88 @@ function buildSessionHistoryUsageSnippet() {
   return body;
 }
 
+function applyLiveUsageProgress(item, isSubagent, response, sessionType) {
+  if (isSubagent || !response || !item) return false;
+  const sessionResource = response.session?.sessionResource;
+  if (!sessionResource || sessionType(sessionResource) !== 'antigravity') return false;
+  let liveMeta;
+  let cleanDetails = item.promptTokenDetails;
+  if (Array.isArray(item.promptTokenDetails)) {
+    const cleaned = [];
+    for (const entry of item.promptTokenDetails) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.__agyLiveUsage && typeof entry.__agyLiveUsage === 'object' && !liveMeta) {
+        liveMeta = entry.__agyLiveUsage;
+      }
+      if (entry.category === '__agy_live__') continue;
+      const { __agyLiveUsage: _ignored, ...rest } = entry;
+      cleaned.push(rest);
+    }
+    cleanDetails = cleaned.length > 0 ? cleaned : undefined;
+  }
+  if (!liveMeta) return false;
+
+  const modelTotals = Array.isArray(liveMeta.modelTotals)
+    ? liveMeta.modelTotals.filter(
+        (entry) =>
+          typeof entry?.model === 'string' &&
+          entry.model.length > 0 &&
+          typeof entry?.inputTokens === 'number' &&
+          Number.isFinite(entry.inputTokens) &&
+          typeof entry?.cachedTokens === 'number' &&
+          Number.isFinite(entry.cachedTokens) &&
+          typeof entry?.outputTokens === 'number' &&
+          Number.isFinite(entry.outputTokens),
+      )
+    : [];
+  const rawLatest = liveMeta.latestModelCall;
+  const latestModelCall =
+    rawLatest &&
+    typeof rawLatest === 'object' &&
+    typeof rawLatest.duration === 'number' &&
+    Number.isFinite(rawLatest.duration) &&
+    rawLatest.duration > 0 &&
+    typeof rawLatest.outputTokens === 'number' &&
+    Number.isFinite(rawLatest.outputTokens) &&
+    rawLatest.outputTokens > 0
+      ? { duration: rawLatest.duration, outputTokens: rawLatest.outputTokens }
+      : undefined;
+  const rawCtx = liveMeta.contextUsage;
+  const contextUsage =
+    rawCtx &&
+    typeof rawCtx === 'object' &&
+    typeof rawCtx.currentTokens === 'number' &&
+    Number.isFinite(rawCtx.currentTokens) &&
+    rawCtx.currentTokens >= 0 &&
+    typeof rawCtx.tokenLimit === 'number' &&
+    Number.isFinite(rawCtx.tokenLimit) &&
+    rawCtx.tokenLimit > 0
+      ? { currentTokens: rawCtx.currentTokens, tokenLimit: rawCtx.tokenLimit }
+      : undefined;
+
+  response.setUsage({
+    kind: 'usage',
+    promptTokens: item.promptTokens,
+    completionTokens: item.completionTokens,
+    outputBuffer: item.outputBuffer,
+    copilotCredits: item.copilotCredits,
+    promptTokenDetails: cleanDetails,
+    ...(modelTotals.length > 0 ? { modelTotals } : {}),
+    ...(latestModelCall ? { latestModelCall } : {}),
+    ...(contextUsage ? { contextUsage } : {}),
+  });
+  return true;
+}
+
+function buildLiveUsageProgressSnippet({ item, isSubagent, response }, { sessionType }) {
+  const body = `if((${applyLiveUsageProgress.toString()})(${item},${isSubagent},${response},${sessionType}))continue;`;
+  const check = validateSnippetSyntax(body, '(function(){for(;;){if(true){', '}}})', 'live usage progress');
+  if (!check.ok) {
+    throw new Error(check.reason);
+  }
+  return body;
+}
+
 function applyLiveTurnStats(request, result) {
   const stats = result?.metadata?.__agyTurnStats;
   const response = request?.response;
@@ -148,18 +245,56 @@ function applyLiveTurnStats(request, result) {
   if (typeof stats.completedAt === 'number' && Number.isFinite(stats.completedAt) && stats.completedAt >= 0) {
     response._completionTimestamp = stats.completedAt;
   }
-  if (Array.isArray(stats.modelTotals) && stats.modelTotals.length > 0) {
-    const prevUsage = response.usage?.get?.() ?? response._usageObs?.get?.();
+  const modelTotals = Array.isArray(stats.modelTotals) ? stats.modelTotals : [];
+  const rawLatest = stats.latestModelCall;
+  const latestModelCall =
+    rawLatest &&
+    typeof rawLatest === 'object' &&
+    typeof rawLatest.duration === 'number' &&
+    Number.isFinite(rawLatest.duration) &&
+    rawLatest.duration > 0 &&
+    typeof rawLatest.outputTokens === 'number' &&
+    Number.isFinite(rawLatest.outputTokens) &&
+    rawLatest.outputTokens > 0
+      ? { duration: rawLatest.duration, outputTokens: rawLatest.outputTokens }
+      : undefined;
+  const rawCtx = stats.contextUsage;
+  const contextUsage =
+    rawCtx &&
+    typeof rawCtx === 'object' &&
+    typeof rawCtx.currentTokens === 'number' &&
+    Number.isFinite(rawCtx.currentTokens) &&
+    rawCtx.currentTokens >= 0 &&
+    typeof rawCtx.tokenLimit === 'number' &&
+    Number.isFinite(rawCtx.tokenLimit) &&
+    rawCtx.tokenLimit > 0
+      ? { currentTokens: rawCtx.currentTokens, tokenLimit: rawCtx.tokenLimit }
+      : undefined;
+
+  if (modelTotals.length > 0 || latestModelCall !== undefined || contextUsage !== undefined) {
+    const prevUsage =
+      response.usage?.get?.() ??
+      response._usageObs?.get?.() ??
+      (response.usage && typeof response.usage === 'object' && typeof response.usage.get !== 'function'
+        ? response.usage
+        : undefined);
     const nextUsage = prevUsage
-      ? { ...prevUsage, modelTotals: stats.modelTotals }
+      ? {
+          ...prevUsage,
+          ...(modelTotals.length > 0 ? { modelTotals } : {}),
+          ...(latestModelCall ? { latestModelCall } : {}),
+          ...(contextUsage ? { contextUsage } : {}),
+        }
       : {
           kind: 'usage',
-          promptTokens: 0,
-          completionTokens: stats.modelTotals.reduce(
+          promptTokens: contextUsage ? contextUsage.currentTokens : 0,
+          completionTokens: modelTotals.reduce(
             (sum, item) => sum + (typeof item?.outputTokens === 'number' ? item.outputTokens : 0),
             0,
           ),
-          modelTotals: stats.modelTotals,
+          ...(modelTotals.length > 0 ? { modelTotals } : {}),
+          ...(latestModelCall ? { latestModelCall } : {}),
+          ...(contextUsage ? { contextUsage } : {}),
         };
     if (typeof response.setUsage === 'function') {
       response.setUsage(nextUsage);
@@ -180,7 +315,9 @@ function buildLiveTurnStatsSnippet({ req, res }) {
 
 module.exports = {
   applyLiveTurnStats,
+  applyLiveUsageProgress,
   buildLiveTurnStatsSnippet,
+  buildLiveUsageProgressSnippet,
   buildSessionHistoryUsageSnippet,
   extractHistoryUsageParts,
 };

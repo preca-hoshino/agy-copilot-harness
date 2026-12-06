@@ -10,7 +10,11 @@ const {
   buildSessionsSubagentOpenerSnippet,
   buildSessionsSubagentTrackSnippet,
 } = require('./snippets/sessions-provider');
-const { buildLiveTurnStatsSnippet, buildSessionHistoryUsageSnippet } = require('./snippets/session-usage');
+const {
+  buildLiveTurnStatsSnippet,
+  buildLiveUsageProgressSnippet,
+  buildSessionHistoryUsageSnippet,
+} = require('./snippets/session-usage');
 const { buildStatusBarTooltipSnippet } = require('./snippets/status-tooltip');
 const {
   buildQuestionCarouselNotifySnippet,
@@ -128,6 +132,12 @@ function commonHookInsertions(matches) {
       id: 'live-turn-stats',
       anchor: 'liveTurnStats',
       build: () => buildLiveTurnStatsSnippet(matches.liveTurnStats.groups),
+    },
+    {
+      id: 'live-usage-progress',
+      anchor: 'liveUsageProgress',
+      requires: ['sessionType'],
+      build: () => buildLiveUsageProgressSnippet(matches.liveUsageProgress.groups, matches.sessionType.groups),
     },
     {
       id: 'external-edit-baseline',

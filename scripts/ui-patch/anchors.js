@@ -57,6 +57,10 @@ const COMMON_ANCHORS = {
     /(?<modelVar>[$\w]+)\.setResponse\((?<req>[$\w]+),(?<res>[$\w]+)\),[$\w]+\(\),(?=this\.trace\("sendRequest",`Provider returned response for session \$\{\k<modelVar>\.sessionResource\}`\))/g,
     'ChatService.sendRequest live turn stats',
   ],
+  liveUsageProgress: [
+    /if\((?<item>[A-Za-z_$][\w$]*)\.kind==="usage"\)\{(?=(?<isSubagent>[A-Za-z_$][\w$]*)\?(?<parts>[A-Za-z_$][\w$]*)\.push\(\{kind:"usage",promptTokens:\k<item>\.promptTokens,completionTokens:\k<item>\.completionTokens,outputBuffer:\k<item>\.outputBuffer,copilotCredits:\k<item>\.copilotCredits,promptTokenDetails:\k<item>\.promptTokenDetails\}\):(?<response>[A-Za-z_$][\w$]*)\?\k<response>\.setUsage\(\{kind:"usage",promptTokens:\k<item>\.promptTokens,completionTokens:\k<item>\.completionTokens,outputBuffer:\k<item>\.outputBuffer,copilotCredits:\k<item>\.copilotCredits,promptTokenDetails:\k<item>\.promptTokenDetails\}\):this\._logService\.warn\()/g,
+    'MainThreadChatAgents2.$handleProgressChunk live usage stats',
+  ],
   externalEditBaseline: [
     /if\((?<item>[A-Za-z_$][\w$]*)\.kind==="externalEdits"\)\{(?=if\((?<session>[A-Za-z_$][\w$]*)\?\.editingSession&&(?<idx>[A-Za-z_$][\w$]*)!==void 0&&(?<reqId>[A-Za-z_$][\w$]*)\)\{let [A-Za-z_$][\w$]*=\k<item>\.start\?await \k<session>\.editingSession\.startExternalEdits\(\k<reqId>,\k<idx>,(?<revive>[A-Za-z_$][\w$]*)\(\k<item>\.resources\),\k<item>\.undoStopId\):await \k<session>\.editingSession\.stopExternalEdits\(\k<reqId>,\k<idx>\);(?<parts>[A-Za-z_$][\w$]*)\.push\()/g,
     'MainThreadChatAgents2.$handleProgressChunk externalEdits baseline',
