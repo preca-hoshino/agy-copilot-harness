@@ -152,6 +152,23 @@ function isNonEmptyDir(candidate: string): boolean {
   return candidate.length > 0;
 }
 
+function findWorkspaceSkillBoundary(startDir: string, workspaceFolderKeys: ReadonlySet<string>): string {
+  let gitRoot: string | undefined;
+  for (let current = startDir; ; ) {
+    if (workspaceFolderKeys.has(normalizePathKey(current))) {
+      return current;
+    }
+    if (gitRoot === undefined && fs.existsSync(path.join(current, '.git'))) {
+      gitRoot = current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
+      return gitRoot ?? startDir;
+    }
+    current = parent;
+  }
+}
+
 interface DiscoveredSkillEntry {
   name: string;
   description?: string | undefined;
@@ -165,6 +182,7 @@ export class AgySkillRegistry implements vscode.Disposable {
   private readonly backend: AcpBackendInterface;
   private readonly controller: AgySessionController;
   private readonly appDataDir: string;
+  private readonly homeDir: string;
   private readonly emitter = new vscode.EventEmitter<void>();
   private readonly skillNameByPath = new Map<string, string>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -173,10 +191,16 @@ export class AgySkillRegistry implements vscode.Disposable {
 
   public readonly onDidChange: vscode.Event<void> = this.emitter.event;
 
-  public constructor(backend: AcpBackendInterface, controller: AgySessionController, appDataDir = 'antigravity') {
+  public constructor(
+    backend: AcpBackendInterface,
+    controller: AgySessionController,
+    appDataDir = 'antigravity',
+    homeDir: string = os.homedir(),
+  ) {
     this.backend = backend;
     this.controller = controller;
     this.appDataDir = appDataDir.trim().length > 0 ? appDataDir.trim() : 'antigravity';
+    this.homeDir = homeDir.trim().length > 0 ? homeDir.trim() : os.homedir();
 
     if (backend.onDidChangeAvailableCommands !== undefined) {
       this.disposables.push(
@@ -346,30 +370,34 @@ export class AgySkillRegistry implements vscode.Disposable {
       workspaceStarts.push(sessionCwd);
     }
     const workspaceFolders = (vscode.workspace as Partial<typeof vscode.workspace>).workspaceFolders ?? [];
+    const workspaceFolderKeys = new Set<string>();
     for (const folder of workspaceFolders) {
       if (folder.uri.scheme === 'file' && folder.uri.fsPath.length > 0) {
         workspaceStarts.push(folder.uri.fsPath);
+        workspaceFolderKeys.add(normalizePathKey(folder.uri.fsPath));
       }
     }
 
     for (const startDir of workspaceStarts) {
-      for (let current = path.resolve(startDir); ; ) {
+      const resolvedStart = path.resolve(startDir);
+      const boundary = findWorkspaceSkillBoundary(resolvedStart, workspaceFolderKeys);
+      for (let current = resolvedStart; ; ) {
         addRoot(path.join(current, '.agents', 'skills'), 'workspace');
         const parent = path.dirname(current);
-        if (parent === current) {
+        if (parent === current || current === boundary) {
           break;
         }
         current = parent;
       }
     }
 
-    const geminiRoot = path.join(os.homedir(), '.gemini');
+    const geminiRoot = path.join(this.homeDir, '.gemini');
     const resolvedAppDataDir = path.isAbsolute(this.appDataDir)
       ? this.appDataDir
       : path.join(geminiRoot, this.appDataDir);
     addRoot(path.join(resolvedAppDataDir, 'skills'), 'user');
     addRoot(path.join(geminiRoot, 'config', 'skills'), 'user');
-    addRoot(path.join(os.homedir(), '.agents', 'skills'), 'user');
+    addRoot(path.join(this.homeDir, '.agents', 'skills'), 'user');
     addRoot(path.join(resolvedAppDataDir, 'builtin', 'skills'), 'builtin');
 
     return roots;
@@ -432,8 +460,13 @@ export class AgyCustomizationProvider implements vscode.ChatSessionCustomization
   public readonly registry: AgySkillRegistry;
   public readonly onDidChange: vscode.Event<void>;
 
-  public constructor(backend: AcpBackendInterface, controller: AgySessionController, appDataDir = 'antigravity') {
-    this.registry = new AgySkillRegistry(backend, controller, appDataDir);
+  public constructor(
+    backend: AcpBackendInterface,
+    controller: AgySessionController,
+    appDataDir = 'antigravity',
+    homeDir: string = os.homedir(),
+  ) {
+    this.registry = new AgySkillRegistry(backend, controller, appDataDir, homeDir);
     this.onDidChange = this.registry.onDidChange;
   }
 
@@ -448,8 +481,9 @@ export class AgyCustomizationProvider implements vscode.ChatSessionCustomization
     backend: AcpBackendInterface,
     controller: AgySessionController,
     appDataDir = 'antigravity',
+    homeDir: string = os.homedir(),
   ): { provider: AgyCustomizationProvider; disposable: vscode.Disposable } {
-    const provider = new AgyCustomizationProvider(backend, controller, appDataDir);
+    const provider = new AgyCustomizationProvider(backend, controller, appDataDir, homeDir);
     const registerFn = (vscode.chat as Partial<typeof vscode.chat>).registerChatSessionCustomizationProvider;
     const regDisposable =
       typeof registerFn === 'function'

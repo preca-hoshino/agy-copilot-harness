@@ -140,7 +140,14 @@ describe('agyCustomizationProvider', () => {
     const customAppData = nodePath.join(root, 'appdata');
     await fs.mkdir(nodePath.join(repoDir, '.agents', 'skills', 'deploy-app'), { recursive: true });
     await fs.mkdir(nodePath.join(repoDir, '.agents', 'skills', 'hidden-helper'), { recursive: true });
+    await fs.mkdir(nodePath.join(root, '.agents', 'skills', 'outside-skill'), { recursive: true });
     await fs.mkdir(nodePath.join(customAppData, 'skills', 'global-skill'), { recursive: true });
+
+    await fs.writeFile(
+      nodePath.join(root, '.agents', 'skills', 'outside-skill', 'SKILL.md'),
+      '---\nname: outside-workspace\n---\n',
+      'utf8',
+    );
 
     await fs.writeFile(
       nodePath.join(repoDir, '.agents', 'skills', 'deploy-app', 'SKILL.md'),
@@ -190,7 +197,7 @@ describe('agyCustomizationProvider', () => {
       getSessionCwd: async () => repoDir,
     } as unknown as AgySessionController;
 
-    const provider = new AgyCustomizationProvider(backend, controller, customAppData);
+    const provider = new AgyCustomizationProvider(backend, controller, customAppData, nodePath.join(root, 'home'));
     const token = { isCancellationRequested: false } as vscode.CancellationToken;
     const sessionUri = { scheme: 'antigravity', path: '/s1', fsPath: '/s1', toString: () => 'antigravity:/s1' } as vscode.Uri;
 
