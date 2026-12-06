@@ -11,6 +11,7 @@ const DEFAULT_EFFORT_VALUES: readonly string[] = ['low', 'medium', 'high', 'xhig
 const DEFAULT_EFFORT_LABELS: readonly string[] = ['Low', 'Medium', 'High', 'Extra'];
 const VENDOR_PREFIXES: readonly string[] = ['antigravity/', 'antigravity:'];
 const GPT_OSS_ID = 'gpt-oss-120b';
+const BACKEND_DEFAULT_MODEL_ID = 'backend-default';
 const EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra' } as const;
 type Effort = keyof typeof EFFORT_LABELS;
 
@@ -102,6 +103,23 @@ export class AgyLanguageModelProvider implements vscode.LanguageModelChatProvide
       );
     }
 
+    // Keep the agent selectable while agy is starting or waiting for Google sign-in.
+    if (results.length === 0) {
+      return [
+        {
+          id: BACKEND_DEFAULT_MODEL_ID,
+          name: 'Antigravity Default',
+          family: 'antigravity',
+          version: '1.0.0',
+          maxInputTokens: 0,
+          maxOutputTokens: 0,
+          targetChatSessionType: 'antigravity',
+          isDefault: true,
+          isUserSelectable: true,
+          capabilities: { imageInput: true, toolCalling: true },
+        },
+      ];
+    }
     return results;
   }
 
@@ -158,6 +176,9 @@ export class AgyLanguageModelProvider implements vscode.LanguageModelChatProvide
     const modelConfig = findConfigOption(configOptions, 'model');
     const thoughtConfig = findConfigOption(configOptions, 'thought_level');
     const modelOptions = getModelChoices(modelConfig, this.quotaService.latestSnapshot.models);
+    if (selectedModelId !== undefined && stripVendorPrefix(selectedModelId) === BACKEND_DEFAULT_MODEL_ID) {
+      return { modelValue: '', thoughtLevel: '' };
+    }
     const modelValue = resolveModelValue(selectedModelId, modelConfig, modelOptions, this.quotaService);
     const groups = getModelVariantGroups(modelOptions);
     const group = groups.get(modelValue);

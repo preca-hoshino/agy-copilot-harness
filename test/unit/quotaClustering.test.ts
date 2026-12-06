@@ -453,6 +453,31 @@ describe('AgyLanguageModelProvider', () => {
     });
   }
 
+  it('publishes an Antigravity-only default until the backend advertises models', async () => {
+    const backend = createMockBackend();
+    const snapshot = { ...parseGetUserStatusPayload({}, 'acp-http', NOW_MS), models: [] };
+    const provider = new AgyLanguageModelProvider(backend, {
+      latestSnapshot: snapshot,
+      onDidChangeSnapshot: () => ({ dispose: () => undefined }),
+      refresh: async () => snapshot,
+      getModelQuota: () => undefined,
+    });
+    const options = { silent: true };
+    const models = await provider.provideLanguageModelChatInformation(options, token);
+    expect(models).toHaveLength(1);
+    expect(models?.[0]).toMatchObject({ targetChatSessionType: 'antigravity', isDefault: true });
+    const fallbackId = models?.[0]?.id;
+    expect(provider.resolveModelAndEffort(`antigravity/${fallbackId}`)).toEqual({ modelValue: '', thoughtLevel: '' });
+
+    backend.getLastKnownConfigOptions = () => [{
+      id: 'model', name: 'Model', type: 'select', currentValue: 'agy-model',
+      options: [{ name: 'Agy Model', value: 'agy-model' }],
+    }];
+    const readyModels = await provider.provideLanguageModelChatInformation(options, token);
+    expect(readyModels?.map((model) => model.id)).toEqual(['agy-model']);
+    provider.dispose();
+  });
+
   it('uses distinct brand icons and publishes GPT-OSS as one configurable model', async () => {
     const provider = createProvider();
     const models = await provider.provideLanguageModelChatInformation({ silent: true }, token);
