@@ -18,6 +18,16 @@ function getTargets(vsOutDir) {
   ];
 }
 
+function formatSkipped(skipped) {
+  if (!skipped || skipped.length === 0) return '';
+  return skipped
+    .map(({ hook, missing, reason }) => {
+      if (reason) return `${hook} (${reason})`;
+      return missing && missing.length ? `${hook} (missing: ${missing.join(', ')})` : hook;
+    })
+    .join(', ');
+}
+
 function runCheck(vsOutDir) {
   let allHealthy = true;
   const appliedStates = new Set();
@@ -31,6 +41,7 @@ function runCheck(vsOutDir) {
       const { hasBackup } = readRollbackData(bundle);
       const result = target.patcher(bundle.patch);
       if (!result.ok) throw new Error(result.reason);
+      const skipped = formatSkipped(result.skipped);
       if (blockCount && bundle.text !== result.content) {
         throw new Error('Patch differs from the current output. Run --apply to update or --unpatch to restore.');
       }
@@ -38,6 +49,9 @@ function runCheck(vsOutDir) {
         throw new Error('Backup missing. Run --apply to recreate it or --unpatch to restore from the verified markers.');
       }
       console.log(`[patch-sessions-ui] OK ${status}, anchors verified, backup=${hasBackup ? 'verified' : 'none'}`);
+      if (skipped) {
+        console.warn(`[patch-sessions-ui] WARN ${target.name}: skipped hooks: ${skipped}`);
+      }
     } catch (error) {
       allHealthy = false;
       console.warn(`[patch-sessions-ui] WARN ${status}: ${error.message}`);
@@ -62,13 +76,17 @@ function runApply(vsOutDir) {
       next: Buffer.from(result.content, 'utf8'),
       original,
       backupPath,
+      skipped: result.skipped ?? [],
       hasBackup: bundle.patch.legacy ? readVerifiedBackup(backupPath, original) !== undefined : hasBackup,
     };
   });
 
   replaceBundles(prepared, { validateSyntax: true });
-  for (const { raw, next, filePath } of prepared) {
+  for (const { raw, next, filePath, skipped } of prepared) {
     console.log(`[patch-sessions-ui] ${raw.equals(next) ? 'Already up to date' : 'Patched (v1)'}: ${filePath}`);
+    if (skipped.length > 0) {
+      console.warn(`[patch-sessions-ui] WARN ${filePath}: skipped hooks: ${formatSkipped(skipped)}`);
+    }
   }
 }
 

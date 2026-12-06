@@ -45,7 +45,7 @@ function renderSessionsQuota(parent, pools, setupModelHover) {
   }
 }
 
-function buildSessionsPanelSnippet({ append, element }, { actionBar, action }, { chatStatusToken }) {
+function buildSessionsPanelSnippet({ append, element, parent = 'l' }, { actionBar, action }, { chatStatusToken }) {
   const body = `(()=>{try{
 const _agyCs=this.instantiationService.invokeFunction((_agyAcc)=>_agyAcc.get(${chatStatusToken}));
 if(!_agyCs)return;
@@ -58,7 +58,7 @@ if(!_agyMatch)return;
 const _agyMeta=JSON.parse(_agyMatch[1]);
 const _agyAppend=${append},_agyElement=${element},_agyActionBar=${actionBar},_agyAction=${action};
 if(!_agyMeta.signedIn){
-  const _agySec=_agyAppend(l,_agyElement("section.sessions-account-titlebar-panel-provider-account.signed-out",{"aria-label":"Antigravity"}));
+  const _agySec=_agyAppend(${parent},_agyElement("section.sessions-account-titlebar-panel-provider-account.signed-out",{"aria-label":"Antigravity"}));
   const _agyId=_agyAppend(_agySec,_agyElement(".sessions-account-titlebar-panel-provider-identity"));
   _agyAppend(_agyId,_agyElement("span.sessions-account-titlebar-panel-provider-icon",{"aria-hidden":"true"})).classList.add("codicon","codicon-antigravity-logo");
   const _agySignInBox=_agyAppend(_agyId,_agyElement(".sessions-account-titlebar-panel-provider-sign-in-actions"));
@@ -67,7 +67,7 @@ if(!_agyMeta.signedIn){
   _agyBar.push(e.add(new _agyAction("antigravity.signIn","Sign in with Google","",!0,()=>this.commandService.executeCommand("antigravityHarness.signIn"))),{icon:!1,label:!0});
   return;
 }
-const _agySec=_agyAppend(l,_agyElement("section.sessions-account-titlebar-panel-provider-account",{"aria-label":"Antigravity"}));
+const _agySec=_agyAppend(${parent},_agyElement("section.sessions-account-titlebar-panel-provider-account",{"aria-label":"Antigravity"}));
 const _agyId=_agyAppend(_agySec,_agyElement(".sessions-account-titlebar-panel-provider-identity"));
 const _agyAvatar=_agyMeta.profilePictureUrl||_agyMeta.avatarUrl;
 if(_agyAvatar){

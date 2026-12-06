@@ -37,53 +37,153 @@ function insertSnippets(patch, insertions) {
   return reattachFooter(patch, next);
 }
 
-function commonInsertions(matches) {
-  const { sessionHarnessIcon, agentSessionIcon, sessionDelegation } = matches;
-  const { session, icon } = sessionHarnessIcon.groups;
-  const { session: modelSession } = agentSessionIcon.groups;
-  const { type } = sessionDelegation.groups;
-  return [
-    [matches.statusBar.end, 'status-bar', buildStatusBarTooltipSnippet('status bar tooltip')],
-    [matches.trustedAuth.end, 'trusted-auth', buildTrustedAuthAccessSnippet('trusted auth')],
-    [matches.terminalApproval.end, 'terminal-approval', buildTerminalApprovalSnippet(matches.terminalInvocation.groups, matches.sessionType.groups)],
-    [
-      matches.remoteTerminalApproval.end,
-      'remote-terminal-approval',
-      buildRemoteTerminalApprovalSnippet(
-        matches.remoteTerminalApproval.groups,
-        matches.terminalInvocation.groups,
-        matches.sessionType.groups,
-      ),
-    ],
-    [
-      matches.questionCarouselNotify.end,
-      'question-carousel-notify',
-      buildQuestionCarouselNotifySnippet(matches.questionCarouselNotify.groups, matches.sessionType.groups),
-    ],
-    // VS Code 1.147 drops controller icons in transit; override even the cached terminal fallback on both the session model and row renderer.
-    [agentSessionIcon.end, 'agent-session-icon', `if(${modelSession}.providerType==="antigravity")${modelSession}={...${modelSession},icon:{id:"antigravity-logo"}};`],
-    [sessionHarnessIcon.end, 'session-harness-icon', `if(${session}.providerType==="antigravity")${icon}={id:"antigravity-logo"};`],
-    // Use VS Code's native delegation gate; canDelegate still allows starting new Antigravity sessions.
-    [sessionDelegation.end, 'session-delegation', `if(${type}==="antigravity")return false;`],
-    [matches.sessionHistoryUsage.end, 'session-history-usage', buildSessionHistoryUsageSnippet()],
-    [matches.liveTurnStats.end, 'live-turn-stats', buildLiveTurnStatsSnippet(matches.liveTurnStats.groups)],
-    [matches.externalEditBaseline.end, 'external-edit-baseline', buildExternalEditBaselineSnippet(matches.externalEditBaseline.groups)],
-    [matches.liveEditPill.end, 'live-edit-pill', buildLiveEditPillSnippet(matches.liveEditPill.groups)],
-    [matches.workingSetDedup.end, 'working-set-dedup', buildWorkingSetDedupSnippet(matches.workingSetDedup.groups)],
-    [matches.editingActionNotify.end, 'editing-action-notify', buildEditingActionNotifySnippet(matches.editingActionNotify.groups)],
-    [matches.sideChatSession.end, 'side-chat-session', buildSideChatSessionSnippet(matches.sideChatSession.groups)],
-    [matches.subagentReadOnly.end, 'subagent-read-only', buildSubagentReadOnlySnippet(matches.subagentReadOnly.groups)],
-    [matches.subagentSessionInput.end, 'subagent-session-input', buildSubagentSessionInputSnippet(matches.subagentSessionInput.groups)],
-    [matches.editorEditingSession.end, 'editor-editing-session', buildEditorEditingSessionSnippet(matches.editorEditingSession.groups)],
-    [matches.modePermissionsPicker.end, 'mode-permissions-picker', buildModePermissionsPickerSnippet(matches.modePermissionsPicker.groups)],
-  ];
+function buildHookInsertions(matches, specs) {
+  const insertions = [];
+  const skipped = [];
+  for (const { id, anchor, requires = [], build } of specs) {
+    const missing = [anchor, ...requires].filter((name) => matches[name] === undefined);
+    if (missing.length > 0) {
+      skipped.push({ hook: id, missing });
+      continue;
+    }
+    insertions.push([matches[anchor].end, id, build()]);
+  }
+  return { insertions, skipped };
+}
+
+// Each hook is independent: a VS Code release that moves one injection point only disables that hook.
+function commonHookInsertions(matches) {
+  return buildHookInsertions(matches, [
+    {
+      id: 'status-bar',
+      anchor: 'statusBar',
+      build: () => buildStatusBarTooltipSnippet('status bar tooltip'),
+    },
+    {
+      id: 'trusted-auth',
+      anchor: 'trustedAuth',
+      build: () => buildTrustedAuthAccessSnippet('trusted auth'),
+    },
+    {
+      id: 'terminal-approval',
+      anchor: 'terminalApproval',
+      requires: ['terminalInvocation', 'sessionType'],
+      build: () =>
+        buildTerminalApprovalSnippet(
+          matches.terminalInvocation.groups,
+          matches.sessionType.groups,
+          matches.terminalApproval.groups,
+        ),
+    },
+    {
+      id: 'remote-terminal-approval',
+      anchor: 'remoteTerminalApproval',
+      requires: ['terminalInvocation', 'sessionType'],
+      build: () =>
+        buildRemoteTerminalApprovalSnippet(
+          matches.remoteTerminalApproval.groups,
+          matches.terminalInvocation.groups,
+          matches.sessionType.groups,
+        ),
+    },
+    {
+      id: 'question-carousel-notify',
+      anchor: 'questionCarouselNotify',
+      requires: ['sessionType'],
+      build: () =>
+        buildQuestionCarouselNotifySnippet(matches.questionCarouselNotify.groups, matches.sessionType.groups),
+    },
+    {
+      // VS Code 1.147 drops controller icons in transit; override even the cached terminal fallback on both the session model and row renderer.
+      id: 'agent-session-icon',
+      anchor: 'agentSessionIcon',
+      build: () => {
+        const { session } = matches.agentSessionIcon.groups;
+        return `if(${session}.providerType==="antigravity")${session}={...${session},icon:{id:"antigravity-logo"}};`;
+      },
+    },
+    {
+      id: 'session-harness-icon',
+      anchor: 'sessionHarnessIcon',
+      build: () => {
+        const { session, icon } = matches.sessionHarnessIcon.groups;
+        return `if(${session}.providerType==="antigravity")${icon}={id:"antigravity-logo"};`;
+      },
+    },
+    {
+      // Use VS Code's native delegation gate; canDelegate still allows starting new Antigravity sessions.
+      id: 'session-delegation',
+      anchor: 'sessionDelegation',
+      build: () => {
+        const { type } = matches.sessionDelegation.groups;
+        return `if(${type}==="antigravity")return false;`;
+      },
+    },
+    {
+      id: 'session-history-usage',
+      anchor: 'sessionHistoryUsage',
+      build: () => buildSessionHistoryUsageSnippet(),
+    },
+    {
+      id: 'live-turn-stats',
+      anchor: 'liveTurnStats',
+      build: () => buildLiveTurnStatsSnippet(matches.liveTurnStats.groups),
+    },
+    {
+      id: 'external-edit-baseline',
+      anchor: 'externalEditBaseline',
+      build: () => buildExternalEditBaselineSnippet(matches.externalEditBaseline.groups),
+    },
+    {
+      id: 'live-edit-pill',
+      anchor: 'liveEditPill',
+      build: () => buildLiveEditPillSnippet(matches.liveEditPill.groups),
+    },
+    {
+      id: 'working-set-dedup',
+      anchor: 'workingSetDedup',
+      build: () => buildWorkingSetDedupSnippet(matches.workingSetDedup.groups),
+    },
+    {
+      id: 'editing-action-notify',
+      anchor: 'editingActionNotify',
+      build: () => buildEditingActionNotifySnippet(matches.editingActionNotify.groups),
+    },
+    {
+      id: 'side-chat-session',
+      anchor: 'sideChatSession',
+      build: () => buildSideChatSessionSnippet(matches.sideChatSession.groups),
+    },
+    {
+      id: 'subagent-read-only',
+      anchor: 'subagentReadOnly',
+      build: () => buildSubagentReadOnlySnippet(matches.subagentReadOnly.groups),
+    },
+    {
+      id: 'subagent-session-input',
+      anchor: 'subagentSessionInput',
+      build: () => buildSubagentSessionInputSnippet(matches.subagentSessionInput.groups),
+    },
+    {
+      id: 'editor-editing-session',
+      anchor: 'editorEditingSession',
+      build: () => buildEditorEditingSessionSnippet(matches.editorEditingSession.groups),
+    },
+    {
+      id: 'mode-permissions-picker',
+      anchor: 'modePermissionsPicker',
+      build: () => buildModePermissionsPickerSnippet(matches.modePermissionsPicker.groups),
+    },
+  ]);
 }
 
 function patchSessions(patch) {
   if (!patch.ok) return patch;
-  const result = resolveAnchors(patch.clean, SESSIONS_ANCHORS);
-  if (!result.ok) return result;
-  const { matches } = result;
+  const resolved = resolveAnchors(patch.clean, SESSIONS_ANCHORS);
+  if (resolved.errors.length > 0) {
+    return { ok: false, reason: resolved.errors.join('; ') };
+  }
+  const { matches } = resolved;
   const {
     panel,
     panelMethod,
@@ -102,43 +202,80 @@ function patchSessions(patch) {
     sessionsSubagentOpener,
     sessionsSubagentTrack,
   } = matches;
-  if (!(panelMethod.end <= panelDom.start && panelDom.end <= panelActions.start && panelActions.end <= panel.start)) {
-    return { ok: false, reason: 'Sessions account panel helpers are not in the expected order.' };
-  }
-  if (
-    !(
-      sessionsModelHelpers.end <= sessionsNewModeViewItem.start &&
-      sessionsOptionPicker.end <= sessionsNewModeViewItem.start &&
-      sessionsDraftFactory.end <= sessionsDefaultProvider.start &&
-      sessionsCacheItem.end <= sessionsDefaultProvider.start
-    )
-  ) {
-    return { ok: false, reason: 'Sessions provider helpers are not in the expected order.' };
+
+  const common = commonHookInsertions(matches);
+  const insertions = [...common.insertions];
+  const skipped = [...common.skipped];
+  const skipHook = (hook, reason) => {
+    skipped.push({ hook, missing: [], reason });
+  };
+
+  if (panel !== undefined && panelDom !== undefined && panelActions !== undefined && chatStatus !== undefined) {
+    const ordered =
+      (panelMethod === undefined || panelMethod.end <= panelDom.start) &&
+      panelDom.end <= panelActions.start &&
+      panelActions.end <= panel.start;
+    if (ordered) {
+      insertions.push([
+        panel.start,
+        'sessions-panel',
+        buildSessionsPanelSnippet(panelDom.groups, panelActions.groups, chatStatus.groups),
+      ]);
+    } else {
+      skipHook('sessions-panel', 'account panel helpers moved; expected insertion order no longer holds');
+    }
+  } else {
+    skipHook('sessions-panel', 'account panel anchors not found');
   }
 
-  const content = insertSnippets(patch, [
-    ...commonInsertions(matches),
-    [panel.start, 'sessions-panel', buildSessionsPanelSnippet(panelDom.groups, panelActions.groups, chatStatus.groups)],
-    [contributed.end, 'sessions-contributed', buildSessionsSkipContributedSnippet()],
-    [
+  if (contributed !== undefined) {
+    insertions.push([contributed.end, 'sessions-contributed', buildSessionsSkipContributedSnippet()]);
+  } else {
+    skipHook('sessions-contributed', 'renderContributedSections anchor not found');
+  }
+
+  if (
+    sessionsNewModeViewItem !== undefined &&
+    sessionsOptionPicker !== undefined &&
+    sessionsOptionPicker.end <= sessionsNewModeViewItem.start
+  ) {
+    insertions.push([
       sessionsNewModeViewItem.end,
       'sessions-new-mode-view-item',
       buildSessionsNewModeViewItemSnippet(
         sessionsNewModeViewItem.groups,
         sessionsOptionPicker.groups,
-        sessionsChatInputPicker.groups,
+        sessionsChatInputPicker?.groups,
       ),
-    ],
-    [
+    ]);
+  } else {
+    skipHook('sessions-new-mode-view-item', 'mode picker anchors not found');
+  }
+
+  if (sessionsNewModeAction !== undefined && sessionsNewModeViewItem !== undefined) {
+    insertions.push([
       sessionsNewModeAction.end,
       'sessions-new-mode-action',
       buildSessionsNewModeActionSnippet(
         sessionsNewModeAction.groups,
         sessionsNewModeViewItem.groups,
-        sessionsChatInputPicker.groups,
+        sessionsChatInputPicker?.groups,
       ),
-    ],
-    [
+    ]);
+  } else {
+    skipHook('sessions-new-mode-action', 'mode picker action anchors not found');
+  }
+
+  const providerHelpersOrdered =
+    sessionsDefaultProvider !== undefined &&
+    sessionsDraftFactory !== undefined &&
+    sessionsCacheItem !== undefined &&
+    sessionsModelHelpers !== undefined &&
+    sessionsDraftFactory.end <= sessionsDefaultProvider.start &&
+    sessionsCacheItem.end <= sessionsDefaultProvider.start &&
+    sessionsModelHelpers.end <= sessionsDefaultProvider.start;
+  if (providerHelpersOrdered) {
+    insertions.push([
       sessionsDefaultProvider.end,
       'sessions-antigravity-provider',
       buildSessionsProviderSnippet(
@@ -147,31 +284,57 @@ function patchSessions(patch) {
         sessionsCacheItem.groups,
         sessionsModelHelpers.groups,
       ),
-    ],
-    [
+    ]);
+  } else {
+    skipHook(
+      'sessions-antigravity-provider',
+      sessionsDefaultProvider === undefined
+        ? 'session provider registration anchor not found'
+        : 'session provider helpers not found or moved after the provider factory',
+    );
+  }
+
+  if (sessionsSubagentOpener !== undefined) {
+    insertions.push([
       sessionsSubagentOpener.end,
       'sessions-subagent-opener',
       buildSessionsSubagentOpenerSnippet(sessionsSubagentOpener.groups),
-    ],
-    [
+    ]);
+  } else {
+    skipHook('sessions-subagent-opener', 'subagent opener anchor not found');
+  }
+
+  if (sessionsSubagentTrack !== undefined && sessionsSubagentOpener !== undefined) {
+    insertions.push([
       sessionsSubagentTrack.end,
       'sessions-subagent-track',
       buildSessionsSubagentTrackSnippet(sessionsSubagentTrack.groups, sessionsSubagentOpener.groups),
-    ],
-  ]);
-  return { ok: true, content };
+    ]);
+  } else {
+    skipHook('sessions-subagent-track', 'subagent track anchors not found');
+  }
+
+  const content = insertSnippets(patch, insertions);
+  return { ok: true, content, skipped };
 }
 
 function patchWorkbench(patch) {
   if (!patch.ok) return patch;
-  const result = resolveAnchors(patch.clean, WORKBENCH_ANCHORS);
-  if (!result.ok) return result;
-  const { matches } = result;
-  const content = insertSnippets(patch, [
-    ...commonInsertions(matches),
-    [matches.accounts.end, 'accounts-order', buildWorkbenchAccountsOrderSnippet(matches.accounts.groups)],
-  ]);
-  return { ok: true, content };
+  const resolved = resolveAnchors(patch.clean, WORKBENCH_ANCHORS);
+  if (resolved.errors.length > 0) {
+    return { ok: false, reason: resolved.errors.join('; ') };
+  }
+  const { matches } = resolved;
+  const common = commonHookInsertions(matches);
+  const insertions = [...common.insertions];
+  const skipped = [...common.skipped];
+  if (matches.accounts !== undefined) {
+    insertions.push([matches.accounts.end, 'accounts-order', buildWorkbenchAccountsOrderSnippet(matches.accounts.groups)]);
+  } else {
+    skipped.push({ hook: 'accounts-order', missing: ['accounts'] });
+  }
+  const content = insertSnippets(patch, insertions);
+  return { ok: true, content, skipped };
 }
 
 module.exports = { patchSessions, patchWorkbench };

@@ -1,5 +1,6 @@
 param(
   [switch]$SkipUiPatch,
+  [switch]$StrictUiPatch,
   [switch]$SkipTests
 )
 
@@ -78,7 +79,12 @@ try {
     $global:LASTEXITCODE = 0
     node scripts/patch-sessions-ui.js --apply
     if ($LASTEXITCODE -ne 0) {
-      throw "UI patch failed with exit code $LASTEXITCODE. See the [patch-sessions-ui] message above for the cause. Run 'node scripts/patch-sessions-ui.js --check' to inspect compatibility, or retry with -SkipUiPatch to install without the UI patch."
+      $message = "UI patch could not be applied to this VS Code build. The extension itself is still installed; only the optional Sessions/Workbench UI refinements are skipped. Run 'node scripts/patch-sessions-ui.js --check' for details, or re-run with -StrictUiPatch to make this fatal."
+      if ($StrictUiPatch) {
+        throw "UI patch failed with exit code $LASTEXITCODE. $message"
+      }
+      $global:LASTEXITCODE = 0
+      Write-Warning $message
     }
   } else {
     Write-Host "`n==> Skipping VS Code UI patch (-SkipUiPatch)" -ForegroundColor Yellow

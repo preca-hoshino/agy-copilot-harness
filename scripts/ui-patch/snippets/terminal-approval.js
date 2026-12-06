@@ -61,10 +61,14 @@ function createTerminalApproval(progress, requestId, response, Invocation, sourc
   return invocation;
 }
 
-function buildTerminalApprovalSnippet({ invocation, source }, { sessionType }) {
-  const body = `if(p.kind==="questionCarousel"&&p.questions?.length===1&&l&&r?.sessionResource&&${sessionType}(r.sessionResource)==="antigravity"){
-    const _agyApproval=(${createTerminalApproval.toString()})(p,e,l,${invocation},${source}.External,(...args)=>this._proxy.$handleQuestionCarouselAnswer(...args));
-    if(_agyApproval){c.push(_agyApproval);continue;}
+function buildTerminalApprovalSnippet(
+  { invocation, source },
+  { sessionType },
+  { progressItem: progress = 'p', response = 'l', requestId = 'e', parts = 'c', chatSession = 'r' } = {},
+) {
+  const body = `if(${progress}.kind==="questionCarousel"&&${progress}.questions?.length===1&&${response}&&${chatSession}?.sessionResource&&${sessionType}(${chatSession}.sessionResource)==="antigravity"){
+    const _agyApproval=(${createTerminalApproval.toString()})(${progress},${requestId},${response},${invocation},${source}.External,(...args)=>this._proxy.$handleQuestionCarouselAnswer(...args));
+    if(_agyApproval){${parts}.push(_agyApproval);continue;}
   }`;
   const check = validateSnippetSyntax(body, '(function(){for(;;){', '}})', 'terminal approval');
   if (!check.ok) {

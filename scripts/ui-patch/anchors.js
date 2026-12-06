@@ -3,25 +3,33 @@ const COMMON_ANCHORS = {
   statusBar: [
     /let r=[$\w]+\(n\)\?\{markdown:n,markdownNotSupportedFallback:void 0\}:n;(?=this\.hover\?this\.hover\.update\(r,i\):this\.hover=this\._register\(this\.hoverService\.setupManagedHover\(this\.hoverDelegate,this\.container,r,i\)\))/g,
     'status bar tooltip',
+    { required: true },
   ],
   trustedAuth: [
     'readAllowedExtensions(e,t){let i=[];try{let a=this._storageService.get(`${e}-${t}`,-1);a&&(i=JSON.parse(a))}catch{}let n=this._productService.trustedExtensionAuthAccess,r=Array.isArray(n)?n:typeof n=="object"?n[e]??[]:[];',
     'AuthenticationAccessService.readAllowedExtensions',
+    { required: true },
   ],
   sessionHarnessIcon: [
     /\brenderHarness\((?<session>[$\w]+),(?<template>[$\w]+)\)\{let (?<provider>[$\w]+)=[$\w]+\(\k<session>\.providerType\),(?<icon>[$\w]+)=\k<provider>\?[$\w]+\(\k<provider>\):\k<session>\.icon;(?=\k<template>\.harnessIcon\.className=`agent-session-harness-icon \$\{[$\w]+\.asClassName\(\k<icon>\)\}`)/g,
     'AgentSessionRenderer.renderHarness provider icon',
+    { required: true },
   ],
   agentSessionIcon: [
     /\btoAgentSession\((?<session>[$\w]+)\)\{(?=return\{\.\.\.\k<session>,children:\k<session>\.children\?\.map\([$\w]+=>this\.toAgentSession\([$\w]+\)\),isArchived:\(\)=>this\.isArchived\(\k<session>\))/g,
     'AgentSessionsModel.toAgentSession provider icon',
+    { required: true },
   ],
   sessionDelegation: [
     /\bsupportsDelegationForSessionType\((?<type>[$\w]+)\)\{(?=return this\._contributions\.get\(\k<type>\)\?\.contribution\?\.supportsDelegation!==!1\})/g,
     'ChatSessionsService.supportsDelegationForSessionType',
+    { required: true },
   ],
   terminalApproval: [
-    /let\{progress:n,chatSession:r,isSubagent:a\}=i,c=\[\],l=r\?\.getRequests\(\)\.find\(u=>u\.id===e\)\?\.response;for\(let u of t\)\{let\[p,h\]=Array\.isArray\(u\)\?u:\[u\];(?=if\(p\.kind==="externalEdits"\))/g,
+    [
+      // Capture every variable the injected snippet uses; VS Code renames these between releases (1.149 renamed the response variable).
+      /let\{progress:(?<progress>[$\w]+),chatSession:(?<chatSession>[$\w]+),isSubagent:(?<isSubagent>[$\w]+)\}=[$\w]+,(?<parts>[$\w]+)=\[\],(?<response>[$\w]+)=\k<chatSession>\?\.getRequests\(\)\.find\((?<findRequest>[$\w]+)=>\k<findRequest>\.id===(?<requestId>[$\w]+)\)\?\.response;for\(let (?<item>[$\w]+) of (?<items>[$\w]+)\)\{let\[(?<progressItem>[$\w]+),(?<editItem>[$\w]+)\]=Array\.isArray\(\k<item>\)\?\k<item>:\[\k<item>\];(?=if\(\k<progressItem>\.kind==="externalEdits"\))/g,
+    ],
     'MainThreadChatAgents2.$handleProgressChunk terminal approval',
   ],
   remoteTerminalApproval: [
@@ -82,7 +90,7 @@ const COMMON_ANCHORS = {
     'ChatService._startSession antigravity editor editingSession',
   ],
   modePermissionsPicker: [
-    /\brenderLabel\((?<el>[$\w]+)\)\{let (?<children>[$\w]+)=\[\];\k<el>\.classList\.add\("chat-session-option-picker"\);let (?<group>[$\w]+)=this\.delegate\.getOptionGroup\(\),(?<compact>[$\w]+)=this\._pickerOptions\?\.compact\.get\(\)\?\?!1;\k<el>\.classList\.toggle\("compact",\k<compact>\);(?=let (?<label>[$\w]+)=this\.currentOption\?\.name\?\?\k<group>\?\.description\?\?[$\w]+\(15978,null\),(?<isDefaultIcon>[$\w]+)=this\.currentOption\?\.default&&this\.currentOption\?\.icon;return \k<el>\.classList\.toggle\("icon-only",\k<compact>&&!!this\.currentOption\?\.icon\),this\.currentOption\?\.icon&&\k<children>\.push\((?<renderIcon>[A-Za-z_$][\w$]*)\((?<toIcon>[A-Za-z_$][\w$]*)\(this\.currentOption\.icon\)\)\),!\k<isDefaultIcon>&&\(!\k<compact>\|\|!this\.currentOption\?\.icon\)&&\k<children>\.push\((?<dom>[A-Za-z_$][\w$]*)\("span\.chat-session-option-label",void 0,\k<label>\)\),(?<reset>[A-Za-z_$][\w$]*)\(\k<el>,\.\.\.\k<children>\),this\.setAriaLabelAttributes\(\k<el>\),\k<el>\.ariaLabel=\k<label>,null\})/g,
+    /\brenderLabel\((?<el>[$\w]+)\)\{let (?<children>[$\w]+)=\[\];\k<el>\.classList\.add\("chat-session-option-picker"\);let (?<group>[$\w]+)=this\.delegate\.getOptionGroup\(\),(?<compact>[$\w]+)=this\._pickerOptions\?\.compact\.get\(\)\?\?!1;\k<el>\.classList\.toggle\("compact",\k<compact>\);(?=let (?<label>[$\w]+)=this\.currentOption\?\.name\?\?\k<group>\?\.description\?\?[$\w]+\(\d+,null\),(?<isDefaultIcon>[$\w]+)=this\.currentOption\?\.default&&this\.currentOption\?\.icon;return \k<el>\.classList\.toggle\("icon-only",\k<compact>&&!!this\.currentOption\?\.icon\),this\.currentOption\?\.icon&&\k<children>\.push\((?<renderIcon>[A-Za-z_$][\w$]*)\((?<toIcon>[A-Za-z_$][\w$]*)\(this\.currentOption\.icon\)\)\),!\k<isDefaultIcon>&&\(!\k<compact>\|\|!this\.currentOption\?\.icon\)&&\k<children>\.push\((?<dom>[A-Za-z_$][\w$]*)\("span\.chat-session-option-label",void 0,\k<label>\)\),(?<reset>[A-Za-z_$][\w$]*)\(\k<el>,\.\.\.\k<children>\),this\.setAriaLabelAttributes\(\k<el>\),\k<el>\.ariaLabel=\k<label>,null\})/g,
     'ChatSessionOptionPicker.renderLabel 2-tier mode and permissions picker',
   ],
 };
@@ -93,13 +101,13 @@ const SESSIONS_ANCHORS = {
     'if(this.chatEntitlementService.sentiment.hidden||e.add(this.instantiationService.createInstance(',
     'Sessions.createCombinedPanelContent insertion point',
   ],
-  panelMethod: ['createCombinedPanelContent(e){', 'Sessions.createCombinedPanelContent method'],
+  panelMethod: [/\bcreateCombinedPanelContent\([$\w]+(?:,[$\w]+)*\)\{/g, 'Sessions.createCombinedPanelContent method'],
   panelDom: [
-    /[,;]l=(?<append>[A-Za-z_$][\w$]*)\(t,(?<element>[A-Za-z_$][\w$]*)\("\.sessions-account-titlebar-panel-identities"\)\);/g,
+    /[,;](?<append>[A-Za-z_$][\w$]*)=[A-Za-z_$][\w$]*\((?<parent>[$\w]+),(?<element>[A-Za-z_$][\w$]*)\("\.sessions-account-titlebar-panel-identities"\)\);/g,
     'Sessions account panel DOM helpers',
   ],
   panelActions: [
-    /=e\.add\(new (?<actionBar>[A-Za-z_$][\w$]*)\([$\w]+\)\);e\.add\((?<bar>[$\w]+)\.onWillRun\(\(\)=>\{this\.hoverService\.hideHover\(!0\),this\.clickPanelDisposable\.clear\(\)\}\)\),\k<bar>\.push\(e\.add\(new (?<action>[A-Za-z_$][\w$]*)\("copilot\.manageModels",/g,
+    /=e\.add\(new (?<actionBar>[A-Za-z_$][\w$]*)\([$\w]+\)\);[\s\S]{0,160}?e\.add\((?<bar>[$\w]+)\.onWillRun\(\(\)=>\{this\.hoverService\.hideHover\(!0\),this\.clickPanelDisposable\.clear\(\)\}\)\),\k<bar>\.push\(e\.add\(new (?<action>[A-Za-z_$][\w$]*)\("copilot\.manageModels",/g,
     'Sessions account panel action helpers',
   ],
   chatStatus: [
@@ -120,11 +128,11 @@ const SESSIONS_ANCHORS = {
     'Sessions opened chat primary option picker menu',
   ],
   sessionsNewModeViewItem: [
-    /(?<expr>[$\w]+)\.and\((?<sessionsWin>[$\w]+),(?<ctx>[$\w]+)\.enabled,[$\w]+\.or\([$\w]+,(?<tiKey>[$\w]+)\.isEqualTo\((?<sandboxProv>[$\w]+)\)\)\),G4e=class extends [$\w]+\{static\{this\.ID="workbench\.contrib\.copilotPickerActionViewItems"\}constructor\((?<reg>[$\w]+),(?<layout>[$\w]+)\)\{super\(\),this\._register\(\k<reg>\.register\((?<menuId>[$\w]+\.NewSessionControl),"sessions\.sandbox\.modePicker",\([$\w]+,[$\w]+,[$\w]+\)=>\{let [$\w]+=[$\w]+\.invokeFunction\([$\w]+=>[$\w]+\.get\((?<mgmtSvc>[$\w]+)\)\);return new [$\w]+\([\s\S]{1,120}?\)\}\)\)/g,
+    /(?<expr>[$\w]+)\.and\((?<sessionsWin>[$\w]+(?:\.negate\(\))?),(?<ctx>[$\w]+)\.enabled,[$\w]+\.or\([$\w]+,(?<tiKey>[$\w]+)\.isEqualTo\((?<sandboxProv>[$\w]+)\)\)\),[$\w]+=class extends [$\w]+\{static\{this\.ID="workbench\.contrib\.copilotPickerActionViewItems"\}constructor\((?<reg>[$\w]+),(?<layout>[$\w]+)\)\{super\(\),this\._register\(\k<reg>\.register\((?<menuId>[$\w]+\.NewSessionControl),"sessions\.sandbox\.modePicker",\([$\w]+,[$\w]+,[$\w]+\)=>\{let [$\w]+=[$\w]+\.invokeFunction\([$\w]+=>[$\w]+\.get\((?<mgmtSvc>[$\w]+)\)\);return new [$\w]+\([\s\S]{1,120}?\)\}\)\)/g,
     'Sessions NewSessionControl mode picker view item registry',
   ],
   sessionsNewModeAction: [
-    /function dis\(\)\{let (?<disp>[$\w]+)=new [$\w]+;for\(let\[[$\w]+,[$\w]+,[$\w]+\]of\[\["sessions\.sandbox\.modePicker"[\s\S]{1,220}?\k<disp>\.add\((?<regAct>[$\w]+)\(class extends (?<actCls>[$\w]+)\{[\s\S]{1,180}?\}\)\);(?=return \k<disp>\})/g,
+    /function [$\w]+\(\)\{let (?<disp>[$\w]+)=new [$\w]+;for\(let\[[$\w]+,[$\w]+,[$\w]+\]of\[\["sessions\.sandbox\.modePicker"[\s\S]{1,220}?\k<disp>\.add\((?<regAct>[$\w]+)\(class extends (?<actCls>[$\w]+)\{[\s\S]{1,180}?\}\)\);(?=return \k<disp>\})/g,
     'Sessions NewSessionControl mode picker menu action registration',
   ],
   sessionsDraftFactory: [
@@ -136,7 +144,10 @@ const SESSIONS_ANCHORS = {
     'Sessions cached session item wrapper',
   ],
   sessionsDefaultProvider: [
-    /function Nos\((?<services>[$\w]+)\)\{let (?<inst>[$\w]+)=\k<services>\.get\([$\w]+\),(?<regSvc>[$\w]+)=\k<services>\.get\([$\w]+\),[^;]+,(?<disp>[$\w]+)=new [$\w]+,(?<prov>[$\w]+)=\k<disp>\.add\(\k<inst>\.createInstance\((?<xfeCls>[$\w]+),"default"\)\);(?=if\(\k<disp>\.add\(\k<regSvc>\.registerProvider\(\k<prov>\)\),)/g,
+    [
+      // VS Code 1.149 inserts provider setup calls before registerProvider. Match the stable shape, not statement order.
+      /function [$\w]+\((?<services>[$\w]+)\)\{let (?<inst>[$\w]+)=\k<services>\.get\([$\w]+\),(?<regSvc>[$\w]+)=\k<services>\.get\([$\w]+\)[\s\S]{0,240}?,(?<disp>[$\w]+)=new [$\w]+,(?<prov>[$\w]+)=\k<disp>\.add\(\k<inst>\.createInstance\((?<xfeCls>[$\w]+),"default"\)\);(?=if\([\s\S]{0,200}?\k<disp>\.add\(\k<regSvc>\.registerProvider\(\k<prov>\)\),)/g,
+    ],
     'Sessions default provider registration',
   ],
   sessionsSubagentOpener: [
@@ -157,34 +168,58 @@ const WORKBENCH_ANCHORS = {
   ],
 };
 
+function matchAnchor(content, pattern) {
+  if (typeof pattern === 'string') {
+    const index = content.indexOf(pattern);
+    if (index === -1) {
+      return { match: null, duplicate: false };
+    }
+    return {
+      match: { start: index, end: index + pattern.length },
+      duplicate: content.indexOf(pattern, index + 1) !== -1,
+    };
+  }
+  const all = [...content.matchAll(pattern)];
+  const first = all[0];
+  if (first === undefined) {
+    return { match: null, duplicate: false };
+  }
+  return {
+    match: { start: first.index, end: first.index + first[0].length, groups: first.groups },
+    duplicate: all.length > 1,
+  };
+}
+
+// Hooks are resolved independently: a release that moves one injection point only disables that hook.
 function resolveAnchors(content, anchors) {
   const matches = {};
+  const missing = [];
   const errors = [];
-  for (const [name, [pattern, label]] of Object.entries(anchors)) {
-    let match;
-    let duplicate;
-    if (typeof pattern === 'string') {
-      const index = content.indexOf(pattern);
-      if (index !== -1) {
-        match = { start: index, end: index + pattern.length };
-        duplicate = content.indexOf(pattern, index + 1) !== -1;
+  for (const [name, [patterns, label, options = {}]] of Object.entries(anchors)) {
+    let duplicate = false;
+    let selected;
+    for (const pattern of Array.isArray(patterns) ? patterns : [patterns]) {
+      const result = matchAnchor(content, pattern);
+      if (result.match === null) {
+        continue;
       }
-    } else {
-      const [first, second] = content.matchAll(pattern);
-      if (first) {
-        match = { start: first.index, end: first.index + first[0].length, groups: first.groups };
-        duplicate = second !== undefined;
+      if (result.duplicate) {
+        duplicate = true;
+        continue;
       }
+      selected = result.match;
+      break;
     }
-    if (!match) {
-      errors.push(`Anchor not found: ${label}`);
-    } else if (duplicate) {
-      errors.push(`Anchor matched more than once: ${label}`);
+    if (selected !== undefined) {
+      matches[name] = selected;
     } else {
-      matches[name] = match;
+      missing.push({ name, label, duplicate });
+      if (options.required) {
+        errors.push(duplicate ? `Anchor matched more than once: ${label}` : `Anchor not found: ${label}`);
+      }
     }
   }
-  return errors.length ? { ok: false, reason: errors.join('; ') } : { ok: true, matches };
+  return { complete: missing.length === 0, matches, missing, errors };
 }
 
 module.exports = { SESSIONS_ANCHORS, WORKBENCH_ANCHORS, resolveAnchors };

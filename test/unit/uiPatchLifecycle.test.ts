@@ -133,6 +133,45 @@ describe('VS Code UI patch lifecycle', () => {
     }
   });
 
+  it('tolerates renamed minified locals and extra provider setup calls from newer VS Code releases', () => {
+    const upgraded = sessionsOriginal
+      .replace('c=[],l=r?.getRequests', 'c=[],d=r?.getRequests')
+      .replace(
+        'h!==void 0&&l){let f=p.start?await r.editingSession.startExternalEdits(l,h,$revive(p.resources),p.undoStopId):await r.editingSession.stopExternalEdits(l,h)',
+        'h!==void 0&&d){let f=p.start?await r.editingSession.startExternalEdits(d,h,$revive(p.resources),p.undoStopId):await r.editingSession.stopExternalEdits(d,h)',
+      )
+      .replace(
+        'if(disp.add(regSvc.registerProvider(prov)),false){}',
+        'if(prov.registerAutomationTaskConversations(),disp.add(regSvc.registerProvider(prov)),false){}',
+      );
+    fs.writeFileSync(sessions, upgraded);
+
+    const applied = runPatch('--apply');
+    expect(applied).toMatchObject({ status: 0, output: expect.not.stringContaining('skipped hooks') });
+    const patched = fs.readFileSync(sessions, 'utf8');
+    expect(patched).toContain('(p,e,d,$invocation,$source.External,');
+    expect(patched).toContain(':v1:sessions-antigravity-provider:');
+    expect(runPatch('--check')).toMatchObject({ status: 0, output: expect.stringContaining('anchors verified') });
+  });
+
+  it('applies the remaining hooks when one optional hook no longer exists', () => {
+    fs.writeFileSync(
+      sessions,
+      sessionsOriginal.replace('renderContributedSections(e){for(let t of e){', 'renderContributedSectionsV2(e){for(let t of e){'),
+    );
+
+    const applied = runPatch('--apply');
+    expect(applied).toMatchObject({ status: 0, output: expect.stringContaining('skipped hooks: sessions-contributed') });
+    const patched = fs.readFileSync(sessions, 'utf8');
+    expect(patched).toContain(':v1:sessions-antigravity-provider:');
+    expect(patched).toContain(':v1:mode-permissions-picker:');
+    expect(patched).not.toContain(':v1:sessions-contributed:');
+    expect(runPatch('--check')).toMatchObject({
+      status: 0,
+      output: expect.stringContaining('skipped hooks: sessions-contributed'),
+    });
+  });
+
   it('renders the Antigravity logo in both session lists without changing other providers', () => {
     expect(runPatch('--apply').status).toBe(0);
     for (const file of [sessions, workbench]) {

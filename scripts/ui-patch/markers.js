@@ -77,10 +77,20 @@ function inspectPatch(content) {
       baseHash: expectedHash,
       legacy,
       blockCount,
+      hooks: [...hooks],
     };
   }
 
-  return { ok: true, clean: code, footer, omittedLineEnding: 0, baseHash, legacy, blockCount };
+  return {
+    ok: true,
+    clean: code,
+    footer,
+    omittedLineEnding: 0,
+    baseHash,
+    legacy,
+    blockCount,
+    hooks: [...hooks],
+  };
 }
 
 function reattachFooter(patch, content) {
